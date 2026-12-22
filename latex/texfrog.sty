@@ -23,6 +23,11 @@
 % Ordered sequence of game labels
 \seq_new:N \g__tf_games_seq
 
+% Generation of the registered games and captured sources: \tfgames and
+% tfsource step it, and the per-run memos of tag lists and game scans
+% include it in their names, so a re-registration starts fresh ones.
+\int_new:N \g__tf_generation_int
+
 % Game name property list: label -> latex_name
 \prop_new:N \g__tf_gamename_prop
 
@@ -220,6 +225,8 @@
 \cs_generate_variant:Nn \prop_gput:Nnn { cnn }
 \cs_generate_variant:Nn \prop_gset_eq:NN { Nc }
 \cs_generate_variant:Nn \prop_get:NnNTF { cnNTF }
+\cs_generate_variant:Nn \tl_gset_eq:NN { Nc, cN }
+\cs_generate_variant:Nn \bool_gset_eq:NN { Nc, cN }
 
 % ======================================================================
 % Source activation (copies per-source data into active working vars)
@@ -241,6 +248,7 @@
 % \tfgames{source}{G0, G1, Red1, G2, G3}
 \NewDocumentCommand{\tfgames}{ m m }
   {
+    \int_gincr:N \g__tf_generation_int
     \seq_gclear_new:c { g__tf_source_ #1 _games_seq }
     \prop_gclear_new:c { g__tf_source_ #1 _gamename_prop }
     \prop_gclear_new:c { g__tf_source_ #1 _reduction_prop }
@@ -339,12 +347,24 @@
 
 \cs_new_protected:Nn \__tf_resolve_tags:n
   {
-    \prop_clear:N \l__tf_resolved_tags_prop
-    \clist_map_inline:nn { #1 }
+    \prop_if_exist:cTF { g__tf_tags_ \int_use:N \g__tf_generation_int / \g__tf_current_source_tl / \tl_to_str:n { #1 } _prop }
       {
-        \__tf_resolve_single_tag:n { ##1 }
+        \prop_set_eq:Nc \l__tf_resolved_tags_prop
+          { g__tf_tags_ \int_use:N \g__tf_generation_int / \g__tf_current_source_tl / \tl_to_str:n { #1 } _prop }
+      }
+      {
+        \prop_clear:N \l__tf_resolved_tags_prop
+        \clist_map_inline:nn { #1 }
+          {
+            \__tf_resolve_single_tag:n { ##1 }
+          }
+        \prop_new:c { g__tf_tags_ \int_use:N \g__tf_generation_int / \g__tf_current_source_tl / \tl_to_str:n { #1 } _prop }
+        \prop_gset_eq:cN { g__tf_tags_ \int_use:N \g__tf_generation_int / \g__tf_current_source_tl / \tl_to_str:n { #1 } _prop }
+          \l__tf_resolved_tags_prop
       }
   }
+\cs_generate_variant:Nn \prop_set_eq:NN { Nc }
+\cs_generate_variant:Nn \prop_gset_eq:NN { cN }
 
 % Process a single tag token (may be a label or a range like G0-G3).
 \tl_new:N \l__tf_tag_token_tl
@@ -450,6 +470,7 @@
   {
   }
   {
+    \int_gincr:N \g__tf_generation_int
     \tl_gclear_new:c { g__tf_source_ #1 _tl }
     \tl_gset:cn { g__tf_source_ #1 _tl } { #2 }
     % A re-captured body invalidates any cached segment split of the
@@ -480,6 +501,7 @@
                    { \__tf_only_figure:nn { #2 } { #3 } }
                }
         { 5 } { \__tf_only_scan:nn { #2 } { #3 } }
+        { 6 } { \__tf_only_memo:nn { #2 } { #3 } }
       }
       { } % unknown mode: do nothing
   }
@@ -507,6 +529,7 @@
     \int_case:nnF { \g__tf_mode_int }
       {
         { 5 } { \__tf_seg_boundary_scan: }
+        { 6 } { \__tf_seg_boundary_memo: }
         { 2 } { \bool_if:NT \g__tf_crop_active_bool { \__tf_seg_boundary_render:n { #1 } } }
       }
       { } % all other modes: pure no-op (invisible)
@@ -705,6 +728,39 @@
           { \int_use:N \g__tf_pos_int }
           { \bool_gset_true:N \g__tf_seg_changed_bool }
       }
+  }
+
+% --- Memo-scan mode (6): one pass over the source for one game ---
+% Records in \g__tf_memo_act_prop the positions active in the game, and in
+% \g__tf_memo_enc_seq one item {pos}{segment}{active} per \tfonly met.
+\prop_new:N \g__tf_memo_act_prop
+\seq_new:N \g__tf_memo_enc_seq
+\cs_new_protected:Nn \__tf_only_memo:nn
+  {
+    \int_gincr:N \g__tf_pos_int
+    \__tf_resolve_tags:n { #1 }
+    \__tf_game_in_tags:VTF \g__tf_current_game_tl
+      {
+        \prop_gput:Nen \g__tf_memo_act_prop { \int_use:N \g__tf_pos_int } { 1 }
+        \seq_gput_right:Ne \g__tf_memo_enc_seq
+          { { \int_use:N \g__tf_pos_int } { \int_use:N \g__tf_seg_int } { 1 } }
+        #2
+      }
+      {
+        \seq_gput_right:Ne \g__tf_memo_enc_seq
+          { { \int_use:N \g__tf_pos_int } { \int_use:N \g__tf_seg_int } { 0 } }
+      }
+  }
+\cs_new_protected:Nn \__tf_seg_boundary_memo:
+  {
+    \prop_gput:Nee \g__tf_seg_endpos_prop
+      { \int_use:N \g__tf_seg_int } { \int_use:N \g__tf_pos_int }
+    \cs_if_exist:cT { c@ALG@line }
+      {
+        \prop_gput:Nee \g__tf_seg_startline_prop
+          { \int_eval:n { \g__tf_seg_int + 1 } } { \arabic { ALG@line } }
+      }
+    \int_gincr:N \g__tf_seg_int
   }
 
 % --- Figure mode ---
@@ -990,7 +1046,7 @@
     % (otherwise tag matching silently fails and every line looks changed).
     \tl_gset:Ne \g__tf_current_game_tl { #3 }
     \vbox_set:Nn \g__tf_scratch_box
-      { \tl_use:c { g__tf_source_ #1 _tl } }
+      { \__tf_scratch_setup: \tl_use:c { g__tf_source_ #1 _tl } }
     \box_gclear:N \g__tf_scratch_box
 
     % Render pass: expand source for current game with highlighting
@@ -1047,9 +1103,17 @@
       {
         \seq_gset_eq:Nc \g__tf_seg_bodies_seq { g__tf_segcache_ #1 _bodies_seq }
         \seq_gset_eq:Nc \g__tf_seg_caps_seq { g__tf_segcache_ #1 _caps_seq }
+        \tl_gset_eq:Nc \g__tf_seg_closer_tl { g__tf_segcache_ #1 _closer_tl }
+        \bool_gset_eq:Nc \g__tf_final_croppable_bool { g__tf_segcache_ #1 _croppable_bool }
       }
       {
         \__tf_split_source_segments_do:n { #1 }
+        \__tf_peel_final_closer:
+        \tl_gclear_new:c { g__tf_segcache_ #1 _closer_tl }
+        \tl_gset_eq:cN { g__tf_segcache_ #1 _closer_tl } \g__tf_seg_closer_tl
+        \bool_if_exist:cF { g__tf_segcache_ #1 _croppable_bool }
+          { \bool_new:c { g__tf_segcache_ #1 _croppable_bool } }
+        \bool_gset_eq:cN { g__tf_segcache_ #1 _croppable_bool } \g__tf_final_croppable_bool
         \seq_gclear_new:c { g__tf_segcache_ #1 _bodies_seq }
         \seq_gclear_new:c { g__tf_segcache_ #1 _caps_seq }
         \seq_gset_eq:cN { g__tf_segcache_ #1 _bodies_seq } \g__tf_seg_bodies_seq
@@ -1062,8 +1126,7 @@
     % \g__tf_seg_closer_tl (leaving its content in the last body item). Runs on
     % the freshly-populated working \g__tf_seg_bodies_seq -- whether it came
     % from the split or from cache -- so the cached (unpeeled) copy is
-    % untouched and every render re-peels identically.
-    \__tf_peel_final_closer:
+    % (Peeling now happens once, before caching.)
   }
 
 % Split the final segment's body into leading content (left in the last item of
@@ -1120,36 +1183,22 @@
 
 \cs_new_protected:Nn \__tf_split_source_segments_do:n
   {
-    \tl_set_eq:Nc \l__tf_seg_split_input_tl { g__tf_source_ #1 _tl }
     \seq_gclear:N \g__tf_seg_bodies_seq
     \seq_gclear:N \g__tf_seg_caps_seq
-    \regex_split:NVN \g__tf_seg_marker_regex
-      \l__tf_seg_split_input_tl \g__tf_seg_bodies_seq
-    % NOTE 3: this MUST use \g__tf_seg_caption_regex (the variant WITH a
-    % capturing group), not \g__tf_seg_marker_regex. \regex_extract_all
-    % concatenates the results of per-match \regex_extract_once calls, and
-    % \regex_extract_once stores [fullmatch, capture_1, capture_2, ...] --
-    % i.e. it needs an actual capturing group to produce anything beyond
-    % the full match. Passing the (group-less) marker regex here silently
-    % yields a flat sequence of ONLY full matches (fullmatch_1, fullmatch_2,
-    % ...), so the "even-indexed items are captions" logic below picked out
-    % fullmatch_2, fullmatch_4, ... instead of any caption text, and the
-    % emitted stub caption was empty. With the caption regex, each match
-    % contributes (fullmatch_i, caption_i), restoring the interleaving this
-    % code assumes.
-    \regex_extract_all:NVN \g__tf_seg_caption_regex
-      \l__tf_seg_split_input_tl \l__tf_seg_matches_seq
-    % \regex_extract_all stores, per match, the full match followed by its
-    % capture group (here: 1 group), concatenated into one flat sequence --
-    % i.e. (fullmatch_1, caption_1, fullmatch_2, caption_2, ...). Captions
-    % are therefore exactly the even-indexed items.
-    \int_zero:N \l_tmpa_int
-    \seq_map_inline:Nn \l__tf_seg_matches_seq
-      {
-        \int_incr:N \l_tmpa_int
-        \int_if_odd:nF { \l_tmpa_int }
-          { \seq_gput_right:Nn \g__tf_seg_caps_seq { ##1 } }
-      }
+    \tl_set_eq:Nc \l__tf_seg_split_input_tl { g__tf_source_ #1 _tl }
+    \exp_last_unbraced:NNV \__tf_split_aux:w \prg_do_nothing:
+      \l__tf_seg_split_input_tl
+      \tfsegment \q_recursion_tail \q_recursion_stop
+  }
+% #1 is the body up to the next top-level \tfsegment, behind a leading
+% \prg_do_nothing: that keeps TeX from stripping braces around it; #2 is the
+% caption of that marker.
+\cs_new_protected:Npn \__tf_split_aux:w #1 \tfsegment #2
+  {
+    \seq_gput_right:Ne \g__tf_seg_bodies_seq { \exp_not:o { \use_none:n #1 } }
+    \quark_if_recursion_tail_stop:n {#2}
+    \seq_gput_right:Nn \g__tf_seg_caps_seq {#2}
+    \__tf_split_aux:w \prg_do_nothing:
   }
 
 % Emit a \tfsegmentstub for a single strictly-interior inactive segment.
@@ -1223,57 +1272,78 @@
       }
   }
 
-% Cropped rendering (record -> scan -> split -> crop-render).
+% Passes A and B (record, scan) typeset into a box that is discarded; they
+% only need the \tfonly bookkeeping and the line counter. For algpseudocodex
+% skip the indent guides (TikZ overlays) and the per-line varwidth box there.
+% All changes are local to the scratch box.
+\cs_new_protected:Nn \__tf_scratch_setup:
+  {
+    \tl_if_eq:NnT \g__tf_package_tl { algpseudocodex }
+      {
+        \cs_if_exist_use:c { algpx@indLinesfalse }
+        \cs_if_exist:cT { algpx@startCodeCommandX }
+          { \exp_args:Nc \renewcommand { algpx@startCodeCommandX } [3] [0] { } }
+        \cs_if_exist:cT { algpx@endCodeCommand }
+          { \exp_args:Nc \renewcommand { algpx@endCodeCommand } [1] [0] { } }
+      }
+  }
+% Scan game #2 of source #1 once per run (mode 6) and keep the result in
+% g__tf_memo_<source>/<game>_{act_prop,enc_seq,endpos_prop,startline_prop,last_int}.
+\cs_generate_variant:Nn \prop_gset_eq:NN { cN , Nc }
+\cs_generate_variant:Nn \seq_gset_eq:NN { cN }
+\cs_generate_variant:Nn \int_gset_eq:NN { cN , Nc }
+\cs_new_protected:Nn \__tf_memo_scan:nn
+  {
+    \int_if_exist:cF { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _last_int }
+      {
+        \prop_gclear:N \g__tf_memo_act_prop
+        \seq_gclear:N \g__tf_memo_enc_seq
+        \prop_gclear:N \g__tf_seg_endpos_prop
+        \prop_gclear:N \g__tf_seg_startline_prop
+        \int_gset:Nn \g__tf_pos_int { 0 }
+        \int_gset:Nn \g__tf_seg_int { 0 }
+        \int_gset:Nn \g__tf_mode_int { 6 }
+        \tl_gset:Ne \g__tf_current_game_tl { #2 }
+        \vbox_set:Nn \g__tf_scratch_box { \__tf_scratch_setup: \tl_use:c { g__tf_source_ #1 _tl } }
+        \box_gclear:N \g__tf_scratch_box
+        \prop_gput:Nee \g__tf_seg_endpos_prop
+          { \int_use:N \g__tf_seg_int } { \int_use:N \g__tf_pos_int }
+        \prop_new:c { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _act_prop }
+        \prop_gset_eq:cN { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _act_prop } \g__tf_memo_act_prop
+        \seq_new:c { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _enc_seq }
+        \seq_gset_eq:cN { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _enc_seq } \g__tf_memo_enc_seq
+        \prop_new:c { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _endpos_prop }
+        \prop_gset_eq:cN { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _endpos_prop } \g__tf_seg_endpos_prop
+        \prop_new:c { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _startline_prop }
+        \prop_gset_eq:cN { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _startline_prop } \g__tf_seg_startline_prop
+        \int_new:c { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _last_int }
+        \int_gset_eq:cN { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _last_int } \g__tf_seg_int
+        \int_gset:Nn \g__tf_mode_int { 0 }
+      }
+  }
+\cs_generate_variant:Nn \__tf_memo_scan:nn { ne }
+
+% Cropped rendering (memo scans of target and current game -> split -> crop-render).
 % #1 = source name, #2 = current game label, #3 = diff target game label
 \cs_new_protected:Nn \__tf_render_game_cropped:nnn
   {
     \__tf_activate_source:n { #1 }
-
-    % Pass A: record target-active \tfonly positions (mode 1, identical to
-    % the non-cropped highlighted render).
-    \prop_gclear:N \g__tf_recorded_prop
-    \int_gset:Nn \g__tf_pos_int { 0 }
-    \int_gset:Nn \g__tf_mode_int { 1 }
-    \tl_gset:Ne \g__tf_current_game_tl { #3 }
-    \vbox_set:Nn \g__tf_scratch_box { \tl_use:c { g__tf_source_ #1 _tl } }
-    \box_gclear:N \g__tf_scratch_box
-
-    % Pass B: scan current game (mode 5), collecting active segment indices,
-    % each segment's ending \tfonly position, AND (when the algpseudocodex
-    % ALG@line counter exists) each segment's absolute starting line number.
-    % The scan pass emits the current game's content into its discarded vbox
-    % (see \__tf_only_scan:nn), so ALG@line steps correctly here -- no
-    % separate line-count pass is needed.
+    \__tf_memo_scan:ne { #1 } { #3 }
+    \__tf_memo_scan:nn { #1 } { #2 }
+    % Positions active in the target (the record pass).
+    \prop_gset_eq:Nc \g__tf_recorded_prop { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #3 _act_prop }
+    % A segment changed if one of the \tfonly the current game meets in it
+    % is active in exactly one of the two games (the scan pass).
     \prop_gclear:N \g__tf_active_seg_prop
-    \prop_gclear:N \g__tf_seg_endpos_prop
-    \prop_gclear:N \g__tf_seg_startline_prop
-    \int_gset:Nn \g__tf_pos_int { 0 }
-    \int_gset:Nn \g__tf_seg_int { 0 }
-    \bool_gset_false:N \g__tf_seg_changed_bool
-    \int_gset:Nn \g__tf_mode_int { 5 }
-    \tl_gset:Nn \g__tf_current_game_tl { #2 }
-    \vbox_set:Nn \g__tf_scratch_box { \tl_use:c { g__tf_source_ #1 _tl } }
-    \box_gclear:N \g__tf_scratch_box
-    % Commit the final segment's changed flag and ending position: no
-    % trailing \tfsegment closes it, so \__tf_seg_boundary_scan: never ran
-    % for it.
-    \bool_if:NT \g__tf_seg_changed_bool
-      { \prop_gput:Nen \g__tf_active_seg_prop { \int_use:N \g__tf_seg_int } { 1 } }
-    % See the matching note in \__tf_seg_boundary_scan: -- value must be
-    % "e" (expanded at PUT time), not "n" (which stores an unexpanded,
-    % lazily-re-evaluating macro call).
-    \prop_gput:Nee \g__tf_seg_endpos_prop
-      { \int_use:N \g__tf_seg_int } { \int_use:N \g__tf_pos_int }
-    \int_gset_eq:NN \g__tf_seg_last_int \g__tf_seg_int
+    \seq_map_inline:cn { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _enc_seq }
+      { \__tf_memo_changed:nnn ##1 }
+    \prop_gset_eq:Nc \g__tf_seg_endpos_prop { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _endpos_prop }
+    \prop_gset_eq:Nc \g__tf_seg_startline_prop { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _startline_prop }
+    \int_gset_eq:Nc \g__tf_seg_last_int { g__tf_memo_ \int_use:N \g__tf_generation_int / #1 / #2 _last_int }
 
-    % Split the source into per-segment token lists (Pass B established
-    % the same numbering via \tfsegment execution order).
     \__tf_split_source_segments:n { #1 }
 
-    % Pass C: crop-render. Mode 2 is the existing highlighted-render mode;
-    % \__tf_only_render:nn is reused completely unchanged. Suppression of
-    % inactive interior segments happens here, at the segment-body level,
-    % not inside \tfonly's dispatch.
+    % Pass C: crop-render (unchanged).
     \bool_gset_true:N \g__tf_crop_active_bool
     \int_gset:Nn \g__tf_pos_int { 0 }
     \int_gset:Nn \g__tf_mode_int { 2 }
@@ -1282,6 +1352,12 @@
       { \__tf_seg_render_one:n { ##1 } }
     \bool_gset_false:N \g__tf_crop_active_bool
     \int_gset:Nn \g__tf_mode_int { 0 }
+  }
+\cs_new_protected:Nn \__tf_memo_changed:nnn
+  {
+    \prop_if_in:NnTF \g__tf_recorded_prop { #1 }
+      { \int_compare:nNnF { #3 } = { 1 } { \prop_gput:Nnn \g__tf_active_seg_prop { #2 } { 1 } } }
+      { \int_compare:nNnT { #3 } = { 1 } { \prop_gput:Nnn \g__tf_active_seg_prop { #2 } { 1 } } }
   }
 
 % ======================================================================
