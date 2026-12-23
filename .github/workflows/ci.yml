@@ -41,11 +41,54 @@ jobs:
         run: pytest tests/ -q --tb=short
 
   latex-compat:
+    name: latex-compat (${{ matrix.texlive-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        texlive-version: [2024, 2025, 2026]
+        # The install action picks a random US mirror that has the requested
+        # version. Past releases have only one (Utah), so their second attempt
+        # names another archive. An empty value lets the action pick again.
+        # When a release is superseded, give it a fallback too.
+        include:
+          - texlive-version: 2024
+            fallback-repository: https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/2024/tlnet-final
+          - texlive-version: 2025
+            fallback-repository: https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/2025/tlnet-final
+          - texlive-version: 2026
+            fallback-repository: ""
+
+    env:
+      TEXLIVE_VERSION: ${{ matrix.texlive-version }}
+      # Only what the tests load. Do not add collection-latexextra: it pulls in
+      # over 2000 packages, and the connection to the Utah archive hangs for 15
+      # minutes at a time after a few hundred downloads.
+      TEXLIVE_PACKAGES: |
+        collection-latex
+        adjustbox
+        algorithmicx
+        algpseudocodex
+        bigfoot
+        cm-super
+        collectbox
+        cryptocode
+        enumitem
+        environ
+        fifo-stack
+        forloop
+        ifoddpage
+        mathtools
+        pbox
+        pdfcrop
+        pgf
+        tabto-ltx
+        tikzmark
+        totcount
+        trimspaces
+        varwidth
+        xargs
+        xcolor
+        xkeyval
 
     steps:
       - uses: actions/checkout@v7
@@ -60,19 +103,42 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends poppler-utils
 
+      # Takes about a minute. The timeout catches a mirror that hangs.
       - name: Install TeX Live ${{ matrix.texlive-version }}
+        id: texlive
+        continue-on-error: true
+        timeout-minutes: 5
         uses: zauguin/install-texlive@v4.4.0
         with:
           texlive_version: ${{ matrix.texlive-version }}
-          packages: |
-            collection-latex
-            collection-latexextra
-            collection-latexrecommended
-            collection-fontsrecommended
-            collection-mathscience
-            cryptocode
-            pgf
-            pdfcrop
+          packages: ${{ env.TEXLIVE_PACKAGES }}
+
+      # The action installs the current release, whatever version was requested,
+      # when it cannot download its mirror list. Treat that as a failure.
+      - name: Check TeX Live, clean up a failed install
+        id: check
+        env:
+          OUTCOME: ${{ steps.texlive.outcome }}
+        run: |
+          if [ "$OUTCOME" = success ] && pdflatex --version | grep -F "(TeX Live $TEXLIVE_VERSION"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::TeX Live $TEXLIVE_VERSION install failed, trying another mirror"
+            rm -rf ~/texlive /tmp/install-texlive
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install TeX Live ${{ matrix.texlive-version }} (second attempt)
+        if: steps.check.outputs.ok != 'true'
+        timeout-minutes: 15
+        uses: zauguin/install-texlive@v4.4.0
+        with:
+          texlive_version: ${{ matrix.texlive-version }}
+          repository: ${{ matrix.fallback-repository }}
+          packages: ${{ env.TEXLIVE_PACKAGES }}
+
+      - name: Check the TeX Live version
+        run: pdflatex --version | grep -F "(TeX Live $TEXLIVE_VERSION"
 
       - name: Install Python dependencies
         run: pip install -e ".[dev]"
