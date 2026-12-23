@@ -69,12 +69,14 @@
   later game, the game itself, or when one game is rendered twice with different
   `diff=` values (the last call wins). All of these are valid LaTeX that `pdflatex`
   renders as written, so only a target absent from `\tfgames` entirely is an error.
-  A commented-out or `verbatim`-quoted `\tfrendergame` no longer contributes a
-  `diff=` target, and `diff={G0}` brace-wrapped keyval syntax is now accepted.
+  A `\tfrendergame` that is commented out or quoted with `verbatim` or `\verb` does
+  not contribute a `diff=` target. `diff={G0}` brace-wrapped keyval syntax is
+  accepted, and an empty `diff=` means no diff, as in the PDF.
 
-  `texfrog html build` also clears the `games/` directory before rebuilding, so
-  rebuilding a site in place no longer leaves the previous version's per-game SVGs
-  behind alongside the current ones.
+  `texfrog html build` also removes SVGs from the output's `games/` directory that
+  the current build does not produce, so rebuilding a site in place no longer leaves
+  the previous version's per-game SVGs behind. Other files in `games/` are kept.
+
 ## v0.0.2
 
 ### Breaking changes

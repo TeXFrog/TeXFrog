@@ -279,6 +279,7 @@ falls back to the preceding game:
 | `diff=` naming an earlier game | as written | as written |
 | `diff=` on the first `\tfgames` entry | as written | no diff (nothing precedes it) |
 | `diff=` naming a later game, or the game itself | as written | falls back to the preceding game |
+| empty `diff=` | no diff | compared to the preceding game, as without `diff=` |
 | the same game rendered twice with different `diff=` values | each call as written | uses the last call's target |
 | `diff=` naming a game not in `\tfgames` | — | error: dangling reference |
 

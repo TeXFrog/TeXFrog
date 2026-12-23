@@ -205,12 +205,17 @@ def _find_all_commands(text: str, cmd_name: str) -> list[int]:
     return [m.start() for m in pattern.finditer(text)]
 
 
-# Environments whose bodies pdflatex does not interpret, so neither should we:
-# a \tfrendergame shown inside one is documentation, not a real call.
-_VERBATIM_RE = re.compile(
-    r"\\begin\{(verbatim|lstlisting|Verbatim|minted|alltt)\*?\}"
-    r"(?P<body>.*?)"
-    r"\\end\{\1\*?\}",
+# Regions pdflatex does not interpret, so neither should we: a \tfrendergame in
+# a comment or shown verbatim is not a real call. One alternation scanned left
+# to right, so whichever region starts first wins: a \begin{verbatim} inside a
+# comment opens nothing, and a % inside a verbatim body is not a comment. The
+# `\\.` branch consumes escaped characters, so \% starts no comment.
+_INACTIVE_RE = re.compile(
+    r"\\begin\{(?P<env>(?:verbatim|lstlisting|Verbatim|minted|alltt)\*?)\}"
+    r"(?P<body>.*?)\\end\{(?P=env)\}"
+    r"|\\verb\*?(?P<delim>[^\sA-Za-z*])(?P<inline>[^\n]*?)(?P=delim)"
+    r"|\\."
+    r"|(?P<comment>%[^\n]*)",
     re.DOTALL,
 )
 
@@ -225,45 +230,27 @@ def _blank(text: str) -> str:
 
 
 def _mask_inactive_regions(text: str) -> str:
-    r"""Blank out regions pdflatex ignores: comments and verbatim bodies.
+    r"""Blank out regions pdflatex ignores: comments and verbatim text.
 
-    Returns a copy of *text* with the contents of ``%`` comments and verbatim
-    environments replaced by spaces. Newlines and total length are preserved,
-    so positions found in the result still index correctly into the original.
+    Returns a copy of *text* with the contents of ``%`` comments, verbatim
+    environments and ``\verb`` replaced by spaces. Newlines and total length
+    are preserved, so positions found in the result still index correctly into
+    the original.
 
     Command scans run over a raw regex with no notion of TeX syntax, so
     without this a commented-out or merely-quoted command would be read as a
     live one -- e.g. commenting out a ``\tfrendergame`` line would still
     contribute its ``diff=`` target.
     """
-    # Verbatim first: a % inside a verbatim body is not a comment, but since
-    # the whole body becomes spaces either way the order only matters for
-    # keeping the \begin/\end delimiters themselves intact.
-    def _blank_body(m: re.Match) -> str:
-        return (
-            m.group(0)[:m.start("body") - m.start()]
-            + _blank(m.group("body"))
-            + m.group(0)[m.end("body") - m.start():]
-        )
+    def _blank_region(m: re.Match) -> str:
+        whole = m.group(0)
+        for name in ("body", "inline", "comment"):
+            if m.group(name) is not None:
+                start, end = m.start(name) - m.start(), m.end(name) - m.start()
+                return whole[:start] + _blank(m.group(name)) + whole[end:]
+        return whole  # an escaped character
 
-    text = _VERBATIM_RE.sub(_blank_body, text)
-
-    out = list(text)
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\\":
-            # Skip the escaped character, so \% is not a comment start and
-            # the % after a \\ line break still is.
-            i += 2
-            continue
-        if ch == "%":
-            while i < n and text[i] != "\n":
-                out[i] = " "
-                i += 1
-            continue
-        i += 1
-    return "".join(out)
+    return _INACTIVE_RE.sub(_blank_region, text)
 
 
 def _extract_one_arg(text: str, cmd_name: str) -> list[str]:
@@ -611,8 +598,8 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
         if not opt:
             continue
         diff_label = _parse_key_equals_value(opt).get("diff")
-        if diff_label is None:
-            continue
+        if not diff_label:
+            continue  # texfrog.sty treats an empty diff= as no diff
         source = source.strip()
         label = label.strip()
         diff_label = diff_label.strip()

@@ -680,12 +680,7 @@ def generate_html(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     games_dir = output_dir / "games"
-    # Every file here is regenerated below, so clear the directory rather than
-    # writing over it: renaming or removing a game leaves artifacts that
-    # nothing references but that still ship with a copied or published site.
-    if games_dir.exists():
-        shutil.rmtree(games_dir)
-    games_dir.mkdir(parents=True)
+    games_dir.mkdir(exist_ok=True)
 
     # Check required tools upfront (once) before spawning worker threads.
     from ..deps import check_html_deps
@@ -918,6 +913,16 @@ def generate_html(
                 game_names,
                 wrapper_template,
             ))
+
+        # Renaming or removing a game leaves SVGs that nothing references but
+        # that still ship with a copied or published site. Remove only those:
+        # output_dir is user-chosen, so games/ may hold files that aren't ours.
+        # This runs after the .tex generation above, so a build that fails
+        # early keeps the previous site.
+        current_svgs = {svg_path.name for _, _, svg_path, _, _ in tasks}
+        for svg_path in games_dir.glob("*.svg"):
+            if svg_path.name not in current_svgs:
+                svg_path.unlink()
 
         def _compile_task(
             task: tuple[str, Path, Path, dict[str, str] | None, str],

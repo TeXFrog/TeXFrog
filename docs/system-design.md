@@ -369,13 +369,19 @@ reduction itself) are cropped to the same segment set, so the flanking clean pan
 line up with the reduction rather than showing a full listing (see below). A game
 related to two reductions therefore gets two distinct clean files (different crops).
 
+Before compiling, `generate_html()` deletes the `*.svg` files in `games/` that the
+current build does not produce, so a renamed or removed game leaves nothing behind.
+It touches no other files: the output directory is user-chosen, so with `-o`
+pointing at the proof directory `games/` can hold sources.
+
 ### Diff Target Resolution
 
 `\tfrendergame[diff=X]{source}{game}` sets `Game.diff_target`. It is parsed in
 `tex_parser.py` via `_extract_opt_two_args` + `_parse_key_equals_value`, over a
 copy of the document produced by `_mask_inactive_regions()` — which blanks `%`
-comment bodies and verbatim environments (length- and line-preserving, so
-offsets stay valid). Without that mask the raw-regex command scan would read a
+comment bodies, verbatim environments and `\verb` text (length- and
+line-preserving, so offsets stay valid). It finds all of them in one
+left-to-right scan, so a `\begin{verbatim}` inside a comment opens nothing. Without that mask the raw-regex command scan would read a
 commented-out or verbatim-quoted `\tfrendergame` as a live call.
 
 `html.py`'s `resolve_prev_labels(games)` maps each game to the baseline it is

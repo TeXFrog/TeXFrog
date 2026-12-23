@@ -610,6 +610,73 @@ class TestParseTexProof:
         by_label = {g.label: g for g in proof.games}
         assert by_label["G1"].diff_target == "G0"
 
+    _DIFF_DOC = (
+        "\\tfgames{s}{G0, G1, G2}\n"
+        "\\tfgamename{s}{G0}{G_0}\n"
+        "\\tfgamename{s}{G1}{G_1}\n"
+        "\\tfgamename{s}{G2}{G_2}\n"
+        "\\begin{tfsource}{s}\nbody\n\\end{tfsource}\n"
+    )
+
+    @pytest.mark.parametrize("option", ["diff=", "diff={}", "diff= , crop=on"])
+    def test_tfrendergame_empty_diff_means_no_target(self, tmp_path, option):
+        """texfrog.sty renders an empty diff= like a call without diff=."""
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC + f"\\tfrendergame[{option}]{{s}}{{G2}}\n",
+            encoding="utf-8",
+        )
+        proof = parse_tex_proof(tex)
+        assert proof.games[2].diff_target is None
+        assert proof.parse_warnings == []
+
+    def test_tfrendergame_empty_diff_keeps_other_target(self, tmp_path):
+        """An undiffed render is not a competing baseline."""
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC
+            + "\\tfrendergame[diff=G0]{s}{G2}\n"
+            + "\\tfrendergame[diff=]{s}{G2}\n",
+            encoding="utf-8",
+        )
+        proof = parse_tex_proof(tex)
+        assert proof.games[2].diff_target == "G0"
+        assert proof.parse_warnings == []
+
+    def test_commented_begin_verbatim_does_not_hide_live_calls(self, tmp_path):
+        r"""A \begin{verbatim} inside a comment opens nothing."""
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC
+            + "% \\begin{verbatim}\n"
+            + "\\tfrendergame[diff=G0]{s}{G2}\n"
+            + "\\begin{verbatim}\nquoted\n\\end{verbatim}\n",
+            encoding="utf-8",
+        )
+        assert parse_tex_proof(tex).games[2].diff_target == "G0"
+
+    def test_percent_in_verbatim_does_not_hide_the_end(self, tmp_path):
+        """A % in a verbatim body is text, not a comment."""
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC
+            + "\\begin{verbatim}\n50% \\end{verbatim}\n"
+            + "\\tfrendergame[diff=G0]{s}{G2}\n",
+            encoding="utf-8",
+        )
+        assert parse_tex_proof(tex).games[2].diff_target == "G0"
+
+    def test_inline_verb_tfrendergame_ignored(self, tmp_path):
+        r"""A \verb-quoted call is documentation, not a render call."""
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC
+            + "Use \\verb|\\tfrendergame[diff=Gold]{s}{G2}| or 100\\% of\n"
+            + "\\verb!%! \\tfrendergame[diff=G0]{s}{G2}\n",
+            encoding="utf-8",
+        )
+        assert parse_tex_proof(tex).games[2].diff_target == "G0"
+
     def test_multiple_tfsource_raises(self, tmp_path):
         tex = tmp_path / "multi.tex"
         tex.write_text(

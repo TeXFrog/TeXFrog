@@ -1058,8 +1058,32 @@ def test_generate_html_clears_stale_game_artifacts(tmp_path):
     stale = out_dir / "games" / "G0-removed.svg"
     stale.parent.mkdir(parents=True)
     stale.write_text("<svg>stale</svg>", encoding="utf-8")
+    # With -o pointing at the proof's own directory, games/ can hold sources.
+    source = out_dir / "games" / "G0-commentary.tex"
+    source.write_text("hand-written", encoding="utf-8")
 
     generate_html(proof, tmp_path, out_dir)
 
     assert not stale.exists(), "stale artifact from a previous build survived"
+    assert source.read_text(encoding="utf-8") == "hand-written"
     assert (out_dir / "games" / "G1-prev-removed.svg").exists()
+
+
+def test_failed_build_keeps_previous_site(tmp_path):
+    """A build that cannot start must not destroy the last good output."""
+    proof = Proof(
+        source_name="test", macros=[],
+        games=[Game(label="G0", latex_name="G_0", description="Game 0")],
+        source_text="line", commentary={}, figures=[], package="cryptocode",
+        preamble=None, crop_default=False,
+    )
+    out_dir = tmp_path / "html_out"
+    previous = out_dir / "games" / "G0.svg"
+    previous.parent.mkdir(parents=True)
+    previous.write_text("<svg>previous</svg>", encoding="utf-8")
+
+    with patch("texfrog.deps.check_html_deps", side_effect=RuntimeError("no pdflatex")):
+        with pytest.raises(RuntimeError, match="no pdflatex"):
+            generate_html(proof, tmp_path, out_dir)
+
+    assert previous.read_text(encoding="utf-8") == "<svg>previous</svg>"
