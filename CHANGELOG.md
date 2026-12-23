@@ -4,6 +4,11 @@
 
 ### New features
 
+- **`tfsource` in a file of its own.** The parser follows an `\input{file}`
+  whose file contains a `\begin{tfsource}` block, so a long proof source can
+  live outside the main `.tex` file. `texfrog check` and the HTML viewer see
+  the same source as `pdflatex`. Other `\input` files are not read.
+
 - **Segment cropping of diffed renders.** `\tfsegment{Caption}` markers split a
   `tfsource` body into segments, and with `\tfcropdefault{on}` (or a per-call
   `crop=on`, PDF only) a diffed `\tfrendergame` shows only the segments that

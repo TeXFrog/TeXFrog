@@ -401,6 +401,25 @@ class TestParseTexProof:
         with pytest.raises(ValueError, match=r"Source 's' has no \\tfgames definition"):
             parse_tex_proof(tex)
 
+    def test_tfsource_in_input_file(self, tmp_path):
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "s.tex").write_text(
+            "\\begin{tfsource}{s}\n\\tfonly{G1}{x}\n\\end{tfsource}\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "other.tex").write_text("no source here", encoding="utf-8")
+        tex = tmp_path / "main.tex"
+        tex.write_text(
+            "\\tfgames{s}{G0, G1}\n"
+            "% \\input{missing.tex}\n"
+            "\\input{other.tex}\n"
+            "\\input{src/s}\n",
+            encoding="utf-8",
+        )
+        proof = parse_tex_proof(tex)
+        assert [g.label for g in proof.games] == ["G0", "G1"]
+        assert "\\tfonly{G1}{x}" in proof.source_text
+
     def test_missing_tfsource_raises(self, tmp_path):
         tex = tmp_path / "bad.tex"
         tex.write_text(r"\tfgames{s}{G0}", encoding="utf-8")
