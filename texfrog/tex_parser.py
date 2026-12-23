@@ -272,6 +272,29 @@ _TFSOURCE_BEGIN = re.compile(
 _TFSOURCE_END = re.compile(r"\\end\s*\{tfsource\}")
 
 
+_INPUT_LINE = re.compile(r"^([^%\n]*?)\\input\s*\{([^}]+)\}", re.MULTILINE)
+
+
+def _inline_tfsource_inputs(text: str, base_dir: Path) -> str:
+    """Replace ``\\input{file}`` by the file's text if it holds a ``tfsource``.
+
+    A proof may keep a ``tfsource`` block in a file of its own.  Other
+    ``\\input`` files (commentary, macros) stay as they are.
+    """
+
+    def _sub(m: re.Match[str]) -> str:
+        name = m.group(2).strip()
+        for cand in (base_dir / name, base_dir / (name + ".tex")):
+            if cand.is_file():
+                body = cand.read_text(encoding="utf-8")
+                if _TFSOURCE_BEGIN.search(body):
+                    return m.group(1) + body
+                break
+        return m.group(0)
+
+    return _INPUT_LINE.sub(_sub, text)
+
+
 def _extract_tfsource(text: str) -> dict[str, str]:
     """Extract all ``\\begin{tfsource}{name}...\\end{tfsource}`` blocks.
 
@@ -429,7 +452,7 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
     """
     tex_path = Path(tex_path).resolve()
     base_dir = tex_path.parent
-    text = tex_path.read_text(encoding="utf-8")
+    text = _inline_tfsource_inputs(tex_path.read_text(encoding="utf-8"), base_dir)
 
     # --- package ---
     package_name = _extract_texfrog_package_option(text) or "cryptocode"
