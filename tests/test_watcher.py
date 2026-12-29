@@ -67,6 +67,17 @@ class TestCollectWatchedFiles:
         watched = collect_watched_files(tex_file)
         assert comm_file.resolve() in watched
 
+    def test_includes_input_file_without_extension(self, tmp_path: Path) -> None:
+        r"""\input{src} loads src.tex, so that is the file to watch."""
+        source = tmp_path / "src.tex"
+        source.write_text("")
+        tex_file = tmp_path / "proof.tex"
+        tex_file.write_text("\\input{src}\n\\input {later}\n")
+        watched = collect_watched_files(tex_file)
+        assert source.resolve() in watched
+        # Not there yet: watch the name it will get when created.
+        assert (tmp_path / "later.tex").resolve() in watched
+
     def test_includes_input_files(self, tmp_path: Path) -> None:
         tex_file = tmp_path / "proof.tex"
         input_file = tmp_path / "extra.tex"

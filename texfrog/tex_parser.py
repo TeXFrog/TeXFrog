@@ -272,27 +272,45 @@ _TFSOURCE_BEGIN = re.compile(
 _TFSOURCE_END = re.compile(r"\\end\s*\{tfsource\}")
 
 
-_INPUT_LINE = re.compile(r"^([^%\n]*?)\\input\s*\{([^}]+)\}", re.MULTILINE)
+# Scanned left to right: the `\\.` branch consumes escaped characters, so \%
+# starts no comment and \\% does.
+_INPUT_RE = re.compile(r"\\input\s*\{(?P<name>[^}]+)\}|\\.|%[^\n]*", re.DOTALL)
+
+
+def input_candidates(base_dir: Path, name: str) -> list[Path]:
+    r"""Return the paths ``\input{name}`` may load, in LaTeX's search order."""
+    name = name.strip()
+    if name.endswith(".tex"):
+        return [base_dir / name]
+    return [base_dir / (name + ".tex"), base_dir / name]
 
 
 def _inline_tfsource_inputs(text: str, base_dir: Path) -> str:
-    """Replace ``\\input{file}`` by the file's text if it holds a ``tfsource``.
+    r"""Replace ``\input{file}`` by the file's text if it holds a ``tfsource``.
 
     A proof may keep a ``tfsource`` block in a file of its own.  Other
-    ``\\input`` files (commentary, macros) stay as they are.
+    ``\input`` files (commentary, macros) stay as they are, whatever their
+    encoding.  ``\input`` commands inside those files are not followed.
     """
 
     def _sub(m: re.Match[str]) -> str:
-        name = m.group(2).strip()
-        for cand in (base_dir / name, base_dir / (name + ".tex")):
-            if cand.is_file():
-                body = cand.read_text(encoding="utf-8")
-                if _TFSOURCE_BEGIN.search(body):
-                    return m.group(1) + body
-                break
+        if m.group("name") is None:
+            return m.group(0)  # a comment or an escaped character
+        for path in input_candidates(base_dir, m.group("name")):
+            if path.is_file():
+                body = path.read_text(encoding="utf-8", errors="replace")
+                if not _TFSOURCE_BEGIN.search(body):
+                    break
+                try:
+                    return path.read_text(encoding="utf-8")
+                except UnicodeDecodeError as exc:
+                    raise ValueError(
+                        f"'{path}' contains a tfsource block but is not "
+                        f"valid UTF-8: {exc}"
+                    ) from exc
         return m.group(0)
 
-    return _INPUT_LINE.sub(_sub, text)
+    return _INPUT_RE.sub(_sub, text)
 
 
 def _extract_tfsource(text: str) -> dict[str, str]:

@@ -420,6 +420,69 @@ class TestParseTexProof:
         assert [g.label for g in proof.games] == ["G0", "G1"]
         assert "\\tfonly{G1}{x}" in proof.source_text
 
+    _SRC = "\\begin{tfsource}{s}\nfrom %s\n\\end{tfsource}\n"
+
+    @pytest.mark.parametrize("line", [
+        "\\input{other}\\input{src}",
+        "50\\% \\input{src}",
+        "\\input {src}",
+        "text \\\\ \\input{src.tex} % \\input{missing}",
+    ])
+    def test_tfsource_input_found_anywhere_on_line(self, tmp_path, line):
+        (tmp_path / "src.tex").write_text(self._SRC % "src", encoding="utf-8")
+        (tmp_path / "other.tex").write_text("no source", encoding="utf-8")
+        tex = tmp_path / "main.tex"
+        tex.write_text("\\tfgames{s}{G0}\n" + line + "\n", encoding="utf-8")
+        assert "from src" in parse_tex_proof(tex).source_text
+
+    @pytest.mark.parametrize("line", [
+        "% \\input{src}",
+        "a \\\\% \\input{src}",  # a line break, then a comment
+        "\\input{outer}",  # nested \input files are not followed
+        "\\input{missing}",
+        "\\inputfoo{src}",
+    ])
+    def test_tfsource_input_not_followed(self, tmp_path, line):
+        (tmp_path / "src.tex").write_text(self._SRC % "src", encoding="utf-8")
+        (tmp_path / "outer.tex").write_text("\\input{src}", encoding="utf-8")
+        tex = tmp_path / "main.tex"
+        tex.write_text("\\tfgames{s}{G0}\n" + line + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="No .*tfsource.* found"):
+            parse_tex_proof(tex)
+
+    def test_input_prefers_tex_extension_like_latex(self, tmp_path):
+        (tmp_path / "src").write_text(self._SRC % "bare", encoding="utf-8")
+        (tmp_path / "src.tex").write_text(self._SRC % "dottex", encoding="utf-8")
+        tex = tmp_path / "main.tex"
+        tex.write_text("\\tfgames{s}{G0}\n\\input{src}\n", encoding="utf-8")
+        assert "from dottex" in parse_tex_proof(tex).source_text
+
+    def test_tfsource_input_with_crlf_line_endings(self, tmp_path):
+        (tmp_path / "src.tex").write_bytes(
+            (self._SRC % "src").replace("\n", "\r\n").encode("utf-8"),
+        )
+        tex = tmp_path / "main.tex"
+        tex.write_text("\\tfgames{s}{G0}\n\\input{src}\n", encoding="utf-8")
+        assert "\r" not in parse_tex_proof(tex).source_text
+
+    def test_non_utf8_input_without_tfsource_is_harmless(self, tmp_path):
+        (tmp_path / "intro.tex").write_bytes("caf\xe9".encode("latin-1"))
+        tex = tmp_path / "main.tex"
+        tex.write_text(
+            "\\tfgames{s}{G0}\n\\input{intro}\n" + self._SRC % "main",
+            encoding="utf-8",
+        )
+        assert "from main" in parse_tex_proof(tex).source_text
+
+    def test_non_utf8_input_with_tfsource_names_the_file(self, tmp_path):
+        (tmp_path / "src.tex").write_bytes(
+            (self._SRC % "caf\xe9").encode("latin-1"),
+        )
+        tex = tmp_path / "main.tex"
+        tex.write_text("\\tfgames{s}{G0}\n\\input{src}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match=r"src\.tex.*UTF-8"):
+            parse_tex_proof(tex)
+
     def test_missing_tfsource_raises(self, tmp_path):
         tex = tmp_path / "bad.tex"
         tex.write_text(r"\tfgames{s}{G0}", encoding="utf-8")

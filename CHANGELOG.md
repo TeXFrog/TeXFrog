@@ -7,7 +7,10 @@
 - **`tfsource` in a file of its own.** The parser follows an `\input{file}`
   whose file contains a `\begin{tfsource}` block, so a long proof source can
   live outside the main `.tex` file. `texfrog check` and the HTML viewer see
-  the same source as `pdflatex`. Other `\input` files are not read.
+  the same source as `pdflatex`. Other `\input` files are left alone, and
+  `\input` commands inside an `\input` file are not followed. `texfrog html
+  serve` now also reloads on changes to files loaded without the `.tex`
+  extension.
 
 - **Segment cropping of diffed renders.** `\tfsegment{Caption}` markers split a
   `tfsource` body into segments, and with `\tfcropdefault{on}` (or a per-call

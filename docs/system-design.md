@@ -396,6 +396,8 @@ and automatically rebuilds + reloads the browser on changes.
 **File watching** (`watcher.py`):
 - `collect_watched_files(input_path)` discovers files to watch. For `.tex` input, it
   scans for `\tfmacrofile`, `\tfpreamble`, `\tfcommentary`, and `\input` commands.
+  `\input` names resolve through `tex_parser.input_candidates()`, which the parser
+  also uses to inline files that hold a `tfsource` block.
 - `_DebouncedHandler` ignores events for files not in the watched set and debounces
   rapid changes (0.5 s quiet period) before triggering a rebuild.
 - `safe_rebuild()` builds into a staging temp dir (created in `output_dir.parent` to
