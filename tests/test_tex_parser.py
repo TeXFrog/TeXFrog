@@ -468,7 +468,12 @@ class TestParseTexProof:
         by_label = {g.label: g for g in proof.games}
         assert by_label["G1"].diff_target is None
 
-    def test_tfrendergame_diff_target_unknown_label_raises(self, tmp_path):
+    def test_tfrendergame_diff_target_unknown_label_warns(self, tmp_path):
+        """An unknown target falls back to the default baseline with a warning.
+
+        The scan can't recognize every inactive call, so a stale target must
+        not cost the user the whole site.
+        """
         tex = tmp_path / "bad.tex"
         tex.write_text(
             "\\tfgames{s}{G0, G1}\n"
@@ -476,8 +481,11 @@ class TestParseTexProof:
             "\\tfrendergame[diff=G99]{s}{G1}\n",
             encoding="utf-8",
         )
-        with pytest.raises(ValueError, match="is not in"):
-            parse_tex_proof(tex)
+        proof = parse_tex_proof(tex)
+        assert proof.games[1].diff_target is None
+        assert any(
+            "G99" in w and "not in" in w for w in proof.parse_warnings
+        )
 
     def test_tfrendergame_diff_target_self_reference_recorded_not_fatal(
         self, tmp_path,
@@ -530,24 +538,109 @@ class TestParseTexProof:
         by_label = {g.label: g for g in proof.games}
         assert by_label["G1"].diff_target == "G2"
 
-    def test_tfrendergame_conflicting_diff_targets_last_wins(self, tmp_path):
-        r"""Two \tfrendergame calls with different diff= values must not abort.
+    @pytest.mark.parametrize("targets, expected", [
+        (["G2", "G0"], "G2"),  # one hop in the body, cumulative appendix
+        (["G0", "G2"], "G2"),
+        (["G0", "G1"], "G1"),  # neither is the predecessor: last call wins
+        (["G1", "G0"], "G0"),
+        (["G2", "G0", "G1"], "G2"),
+    ])
+    def test_tfrendergame_conflicting_diff_targets(
+        self, tmp_path, targets, expected,
+    ):
+        r"""Conflicting diff= values must not abort; the predecessor wins.
 
-        Both render correctly in the PDF; HTML has one SVG per game and so can
-        only show one. The last call wins and validate_proof() warns.
+        Each call renders correctly in the PDF; HTML has one SVG per game and
+        so can only show one. validate_proof() reports which.
         """
         tex = tmp_path / "conflict.tex"
         tex.write_text(
-            "\\tfgames{s}{G0, G1, G2}\n"
+            "\\tfgames{s}{G0, G1, G2, G3}\n"
             "\\begin{tfsource}{s}body\\end{tfsource}\n"
-            "\\tfrendergame[diff=G0]{s}{G2}\n"
-            "\\tfrendergame[diff=G1]{s}{G2}\n",
+            + "".join(f"\\tfrendergame[diff={x}]{{s}}{{G3}}\n" for x in targets),
             encoding="utf-8",
         )
         proof = parse_tex_proof(tex)
-        by_label = {g.label: g for g in proof.games}
-        assert by_label["G2"].diff_target == "G1"
-        assert any("conflicting" in w for w in proof.parse_warnings)
+        assert proof.games[3].diff_target == expected
+        (warning,) = proof.parse_warnings
+        assert "conflicting" in warning
+        assert f"will use '{expected}'" in warning
+
+    def test_conflict_preference_skips_intervening_reduction(self, tmp_path):
+        """The preferred target is the viewer's default baseline."""
+        tex = tmp_path / "conflict.tex"
+        tex.write_text(
+            "\\tfgames{s}{G0, G1, R, G2}\n\\tfreduction{s}{R}\n"
+            "\\begin{tfsource}{s}body\\end{tfsource}\n"
+            "\\tfrendergame[diff=G1]{s}{G2}\n"
+            "\\tfrendergame[diff=G0]{s}{G2}\n",
+            encoding="utf-8",
+        )
+        assert parse_tex_proof(tex).games[3].diff_target == "G1"
+
+    def test_unknown_diff_target_does_not_displace_valid_one(self, tmp_path):
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC
+            + "\\tfrendergame[diff=G0]{s}{G2}\n"
+            + "\\tfrendergame[diff=Gold]{s}{G2}\n",
+            encoding="utf-8",
+        )
+        assert parse_tex_proof(tex).games[2].diff_target == "G0"
+
+    @pytest.mark.parametrize("inactive", [
+        "\\begin{comment}\n%s\n\\end{comment}",
+        "\\begin{filecontents}{x.tex}\n%s\n\\end{filecontents}",
+        "\\iffalse %s \\fi",
+        "\\iffalse %s \\else shown \\fi",
+        "\\lstinline|%s|",
+        "\\lstinline[basicstyle=\\small]!%s!",
+        "\\end{document}\n%s",
+    ])
+    def test_tfrendergame_in_inactive_region_ignored(self, tmp_path, inactive):
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC + "\\tfrendergame[diff=G0]{s}{G2}\n"
+            + inactive.replace("%s", "\\tfrendergame[diff=Gold]{s}{G2}") + "\n",
+            encoding="utf-8",
+        )
+        proof = parse_tex_proof(tex)
+        assert proof.games[2].diff_target == "G0"
+        assert proof.parse_warnings == []
+
+    @pytest.mark.parametrize("live", [
+        "\\iffalse x \\else %s \\fi",
+        "\\iffalse x \\fi %s",
+        "\\let\\ifdraft\\iffalse\n%s\n\\ifdraft x\\fi",
+        "\\let\\ifdraft=\\iffalse\n%s\n\\ifdraft x\\fi",
+        "\\begin{comment}x\\end{comment}%s",
+    ])
+    def test_tfrendergame_next_to_inactive_region_still_seen(
+        self, tmp_path, live,
+    ):
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            self._DIFF_DOC
+            + live.replace("%s", "\\tfrendergame[diff=G0]{s}{G2}") + "\n",
+            encoding="utf-8",
+        )
+        assert parse_tex_proof(tex).games[2].diff_target == "G0"
+
+    @pytest.mark.parametrize("call", [
+        "\\tfrendergame[diff=#1]{s}{G2}",
+        "\\tfrendergame[diff=G0]{s}{#1}",
+        "\\tfrendergame[diff=G0]{#1}{G2}",
+    ])
+    def test_tfrendergame_with_macro_parameter_ignored(self, tmp_path, call):
+        """A wrapper macro's definition is not a render call."""
+        tex = tmp_path / "p.tex"
+        tex.write_text(
+            "\\newcommand{\\cmp}[1]{" + call + "}\n" + self._DIFF_DOC,
+            encoding="utf-8",
+        )
+        proof = parse_tex_proof(tex)
+        assert proof.games[2].diff_target is None
+        assert proof.parse_warnings == []
 
     def test_tfrendergame_diff_in_comment_ignored(self, tmp_path):
         r"""A commented-out \tfrendergame must not contribute a diff target.

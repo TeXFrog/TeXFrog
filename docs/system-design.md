@@ -369,20 +369,26 @@ reduction itself) are cropped to the same segment set, so the flanking clean pan
 line up with the reduction rather than showing a full listing (see below). A game
 related to two reductions therefore gets two distinct clean files (different crops).
 
-Before compiling, `generate_html()` deletes the `*.svg` files in `games/` that the
-current build does not produce, so a renamed or removed game leaves nothing behind.
-It touches no other files: the output directory is user-chosen, so with `-o`
-pointing at the proof directory `games/` can hold sources.
+Each build records the SVG names it generated in `games/.texfrog-svgs.json`. Once
+the new site is written, `_update_generated_svgs()` deletes the SVGs that the previous
+record lists and the current build does not produce, so a renamed or removed game
+leaves nothing behind. It touches no other files: the output directory is user-chosen,
+so with `-o` pointing at the proof directory `games/` can hold sources and hand-drawn
+SVGs. SVGs left by versions that kept no record therefore stay, unreferenced. A game
+that fails to compile, or hits the `pdflatex` timeout, gets a placeholder SVG.
 
 ### Diff Target Resolution
 
 `\tfrendergame[diff=X]{source}{game}` sets `Game.diff_target`. It is parsed in
 `tex_parser.py` via `_extract_opt_two_args` + `_parse_key_equals_value`, over a
 copy of the document produced by `_mask_inactive_regions()` — which blanks `%`
-comment bodies, verbatim environments and `\verb` text (length- and
-line-preserving, so offsets stay valid). It finds all of them in one
+comment bodies, verbatim and `comment` environments, `\verb` text, `\iffalse`
+regions and anything after `\end{document}` (length- and line-preserving, so offsets
+stay valid). It finds all of them in one
 left-to-right scan, so a `\begin{verbatim}` inside a comment opens nothing. Without that mask the raw-regex command scan would read a
-commented-out or verbatim-quoted `\tfrendergame` as a live call.
+commented-out or verbatim-quoted `\tfrendergame` as a live call. The mask is an
+approximation of TeX (conditionals nested in `\iffalse` are not tracked, for
+example). Calls whose arguments contain `#` are skipped as macro definitions.
 
 `html.py`'s `resolve_prev_labels(games)` maps each game to the baseline it is
 displayed against: `game.diff_target` if set, otherwise `ordered_labels[i-1]`
@@ -399,15 +405,15 @@ per-game in the HTML manifest as `games_data[i]["prev_label"]` — named for the
 explicit override — so `app.js` picks the same baseline instead of re-deriving
 list order client-side.
 
-**Error vs. warning.** A `diff=` target that isn't in `\tfgames` at all is a
-dangling reference and raises `ValueError` (the same class as an unknown
-`\tfrelatedgames` reference). Everything else is valid LaTeX that `pdflatex`
-compiles, so it must not fail the build: the HTML viewer's constraint is that
-the baseline must appear *earlier* in the list (it walks the games forwards and
-renders one SVG per game), and `resolve_prev_labels` simply falls back to the
-default for a target that is the first game, a forward reference, or the game
-itself. Conflicting `diff=` values across multiple `\tfrendergame` calls for one
-game resolve last-wins, recorded in `Proof.parse_warnings`. All of these surface
+**Warnings, not errors.** A `diff=` problem never fails the build. The HTML viewer's
+constraint is that the baseline must appear *earlier* in the list (it walks the games
+forwards and renders one SVG per game), and `resolve_prev_labels` falls back to the
+default for a target that is the first game, a forward reference, or the game itself.
+A target that isn't in `\tfgames` at all is dropped by the parser, because the scan
+can't recognize every call that LaTeX skips. If the `\tfrendergame` calls for one game
+have conflicting targets, `_choose_diff_target()` prefers the default predecessor, so
+that a cumulative view in an appendix doesn't replace the hop, and otherwise takes the
+last call. The parser records both cases in `Proof.parse_warnings`. All of these surface
 through `validate_proof()`, which is where PDF/HTML divergences already live
 (compare the `crop=` key, documented as a caveat rather than an error). Putting
 them in the parser instead would abort the whole document — including the games

@@ -41,7 +41,7 @@ from ..filter import (
     crop_to_active_segments,
     wrap_changed_line,
 )
-from ..model import Game, Proof
+from ..model import Game, Proof, default_prev_labels
 from ..packages import get_profile
 from ..tex_parser import filter_for_game_from_text
 
@@ -619,9 +619,8 @@ def resolve_prev_labels(games: list[Game]) -> dict[str, Optional[str]]:
     An explicit ``\tfrendergame[diff=X]`` override wins, so that branching
     game families (case splits) don't show spurious rollback diffs against a
     list-order neighbour on a different branch -- see issue #17. Otherwise the
-    default applies: reductions diff against the immediately preceding entry,
-    and other games against the previous non-reduction game (skipping
-    intervening reductions). This mirrors the PDF renderer.
+    default applies (see :func:`~texfrog.model.default_prev_labels`). This
+    mirrors the PDF renderer.
 
     An override is honored only when its target appears *earlier* in the list.
     The viewer walks the games forwards and shows the baseline as the
@@ -629,33 +628,49 @@ def resolve_prev_labels(games: list[Game]) -> dict[str, Optional[str]]:
     anything at all for the first game cannot be displayed that way; those
     fall back to the default. ``validate_proof()`` warns when this happens, so
     the divergence from the PDF is reported rather than silent. A target not
-    in the list at all is rejected by the parser, but is tolerated here since
+    in the list at all is dropped by the parser, but is tolerated here since
     a ``Proof`` can also be built directly through the API.
 
     Returns:
         ``{label: baseline_label_or_None}``, one entry per game.
     """
-    ordered_labels = [g.label for g in games]
-    position = {label: i for i, label in enumerate(ordered_labels)}
-    resolved: dict[str, Optional[str]] = {}
-
+    position = {game.label: i for i, game in enumerate(games)}
+    resolved = default_prev_labels([(g.label, g.reduction) for g in games])
     for i, game in enumerate(games):
         target = game.diff_target
         if target is not None and position.get(target, i) < i:
             resolved[game.label] = target
-            continue
-        if i == 0:
-            resolved[game.label] = None
-        elif game.reduction:
-            resolved[game.label] = ordered_labels[i - 1]
-        else:
-            prev = None
-            for j in range(i - 1, -1, -1):
-                if not games[j].reduction:
-                    prev = ordered_labels[j]
-                    break
-            resolved[game.label] = prev
     return resolved
+
+
+# Written to games/ by each build: the SVG names it generated.
+_SVG_RECORD = ".texfrog-svgs.json"
+
+
+def _update_generated_svgs(games_dir: Path, current: set[str]) -> None:
+    """Delete SVGs that only an earlier build generated, and record *current*.
+
+    Renaming or removing a game leaves SVGs that nothing references but that
+    still ship with a copied or published site. The output directory is
+    user-chosen, so games/ may also hold the user's own SVGs: only files that
+    an earlier build recorded as its own are deleted.
+    """
+    record = games_dir / _SVG_RECORD
+    try:
+        previous = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = []  # no earlier build, or a damaged record
+    if not isinstance(previous, list):
+        previous = []
+    for name in previous:
+        if (
+            isinstance(name, str)
+            and name.endswith(".svg")
+            and Path(name).name == name
+            and name not in current
+        ):
+            (games_dir / name).unlink(missing_ok=True)
+    record.write_text(json.dumps(sorted(current), indent=2), encoding="utf-8")
 
 
 def generate_html(
@@ -914,16 +929,6 @@ def generate_html(
                 wrapper_template,
             ))
 
-        # Renaming or removing a game leaves SVGs that nothing references but
-        # that still ship with a copied or published site. Remove only those:
-        # output_dir is user-chosen, so games/ may hold files that aren't ours.
-        # This runs after the .tex generation above, so a build that fails
-        # early keeps the previous site.
-        current_svgs = {svg_path.name for _, _, svg_path, _, _ in tasks}
-        for svg_path in games_dir.glob("*.svg"):
-            if svg_path.name not in current_svgs:
-                svg_path.unlink()
-
         def _compile_task(
             task: tuple[str, Path, Path, dict[str, str] | None, str],
         ) -> None:
@@ -936,7 +941,9 @@ def generate_html(
                     converter=converter,
                     tmp_parent=latex_dir if keep_tmp else None,
                 )
-            except (RuntimeError, EnvironmentError) as exc:
+            except (
+                RuntimeError, EnvironmentError, subprocess.TimeoutExpired,
+            ) as exc:
                 print(
                     f"    Warning: could not render {task_label}: {exc}",
                     file=sys.stderr,
@@ -978,6 +985,9 @@ def generate_html(
     (output_dir / "app.js").write_text(
         _load_template_resource("app.js"), encoding="utf-8"
     )
+
+    # Last, so that an interrupted build deletes nothing the old page shows.
+    _update_generated_svgs(games_dir, {svg.name for _, _, svg, _, _ in tasks})
 
 
 def generate_index_page(proofs: list[Proof], output_dir: Path) -> None:

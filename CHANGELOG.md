@@ -64,18 +64,22 @@
   later games.
 
   The HTML viewer shows one rendering per game and walks the games forwards, so it can
-  only use a `diff=` target that appears earlier in `\tfgames`. `texfrog check` now
-  warns — rather than failing the build — when a `diff=` target is the first game, a
-  later game, the game itself, or when one game is rendered twice with different
-  `diff=` values (the last call wins). All of these are valid LaTeX that `pdflatex`
-  renders as written, so only a target absent from `\tfgames` entirely is an error.
-  A `\tfrendergame` that is commented out or quoted with `verbatim` or `\verb` does
-  not contribute a `diff=` target. `diff={G0}` brace-wrapped keyval syntax is
-  accepted, and an empty `diff=` means no diff, as in the PDF.
+  only use a `diff=` target that appears earlier in `\tfgames`. TeXFrog warns, rather
+  than failing the build, when a target is the first game, a later game, the game
+  itself, or not in `\tfgames`, and when one game is rendered several times with
+  different targets (the viewer uses the preceding game if one of the calls names it,
+  otherwise the last call's target). A `\tfrendergame` that LaTeX does not run (in a
+  comment, verbatim text, `\iffalse`, or after `\end{document}`) does not contribute a
+  target. `diff={G0}` brace-wrapped keyval syntax is accepted, and an empty `diff=`
+  means no diff, as in the PDF.
 
-  `texfrog html build` also removes SVGs from the output's `games/` directory that
-  the current build does not produce, so rebuilding a site in place no longer leaves
-  the previous version's per-game SVGs behind. Other files in `games/` are kept.
+- **`texfrog html build` and `html serve` now show validation warnings.** Previously
+  only `texfrog check` and live-reload rebuilds did.
+- **Rebuilding a site in place no longer leaves old SVGs behind.** SVGs of games that
+  were renamed or removed are deleted from `games/` once the new site is written. Files
+  that TeXFrog did not generate are kept, as are SVGs from earlier TeXFrog versions.
+- **A game that hits the `pdflatex` timeout no longer aborts the HTML build.** It gets a
+  placeholder, like any other game that fails to compile.
 
 ## v0.0.2
 

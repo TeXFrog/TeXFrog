@@ -1027,46 +1027,98 @@ def test_generate_html_manifest_uses_prev_label_key(tmp_path):
     assert "diff_target" not in by_label["G1"]
 
 
-@needs_html_tools
-def test_generate_html_clears_stale_game_artifacts(tmp_path):
-    """Rebuilding into an existing site must not leave old artifacts behind.
-
-    The removed-panel files were renamed from {target}-removed.svg to
-    {label}-prev-removed.svg, so a site built by an older version and rebuilt
-    in place would otherwise ship both generations -- the stale one silently
-    contradicting the new panels.
-    """
-    games = [
-        Game(label="G0", latex_name="G_0", description="Game 0",
-             reduction=False, related_games=[]),
-        Game(label="G1", latex_name="G_1", description="Game 1",
-             reduction=False, related_games=[]),
-    ]
-    proof = Proof(
-        source_name="test", macros=[], games=games,
-        source_text=(
-            r"\begin{pcvstack}" "\n"
-            r"common line \\" "\n"
-            r"\tfonly{G0}{val-G0-only} \\" "\n"
-            r"\tfonly{G1}{val-G1-only} \\" "\n"
-            r"\end{pcvstack}" "\n"
-        ),
-        commentary={}, figures=[], package="cryptocode", preamble=None,
-        crop_default=False,
+def _two_game_proof(second: str) -> Proof:
+    return Proof(
+        source_name="test", macros=[],
+        games=[
+            Game(label=label, latex_name=label, description=label)
+            for label in ("G0", second)
+        ],
+        source_text="line\n", commentary={}, figures=[], package="cryptocode",
+        preamble=None, crop_default=False,
     )
-    out_dir = tmp_path / "html_out"
-    stale = out_dir / "games" / "G0-removed.svg"
-    stale.parent.mkdir(parents=True)
-    stale.write_text("<svg>stale</svg>", encoding="utf-8")
-    # With -o pointing at the proof's own directory, games/ can hold sources.
-    source = out_dir / "games" / "G0-commentary.tex"
-    source.write_text("hand-written", encoding="utf-8")
 
-    generate_html(proof, tmp_path, out_dir)
 
-    assert not stale.exists(), "stale artifact from a previous build survived"
-    assert source.read_text(encoding="utf-8") == "hand-written"
-    assert (out_dir / "games" / "G1-prev-removed.svg").exists()
+def _build_with(compile_game, proof, proof_dir, out_dir):
+    """Run generate_html() with *compile_game(label, svg_path)* as compiler."""
+    def _fake(label, tex_path, macros, proof_dir, svg_path, **kwargs):
+        compile_game(label, svg_path)
+
+    with patch("texfrog.deps.check_html_deps", return_value="pdftocairo"), \
+            patch("texfrog.output.html._compile_game_to_svg", _fake):
+        generate_html(proof, proof_dir, out_dir)
+
+
+def _write_svg(label, svg_path):
+    svg_path.write_text(f"<svg>{label}</svg>", encoding="utf-8")
+
+
+def test_rebuild_removes_own_stale_svgs_only(tmp_path):
+    """A renamed game's SVGs go; files the build didn't create stay.
+
+    With -o pointing at the proof's own directory, games/ can hold sources and
+    hand-drawn figures.
+    """
+    games_dir = tmp_path / "games"
+    games_dir.mkdir()
+    (games_dir / "overview.svg").write_text("hand-drawn", encoding="utf-8")
+    (games_dir / "G0-commentary.tex").write_text("notes", encoding="utf-8")
+
+    _build_with(_write_svg, _two_game_proof("Old"), tmp_path, tmp_path)
+    assert (games_dir / "Old.svg").exists()
+    _build_with(_write_svg, _two_game_proof("New"), tmp_path, tmp_path)
+
+    assert {p.name for p in games_dir.glob("*.svg")} == {
+        "G0.svg", "New.svg", "New-prev-removed.svg", "overview.svg",
+    }
+    assert (games_dir / "overview.svg").read_text(encoding="utf-8") == "hand-drawn"
+    assert (games_dir / "G0-commentary.tex").exists()
+
+
+@pytest.mark.parametrize("record", [
+    "not json", '{"a": 1}', "[1, null]", '["../keep.svg", "notes.txt"]',
+])
+def test_bad_svg_record_deletes_nothing(tmp_path, record):
+    """A damaged record must not break the build or reach outside games/."""
+    games_dir = tmp_path / "games"
+    games_dir.mkdir()
+    keep = [tmp_path / "keep.svg", games_dir / "notes.txt"]
+    for path in keep:
+        path.write_text("keep", encoding="utf-8")
+    (games_dir / ".texfrog-svgs.json").write_text(record, encoding="utf-8")
+
+    _build_with(_write_svg, _two_game_proof("G1"), tmp_path, tmp_path)
+
+    assert all(path.exists() for path in keep)
+    assert (games_dir / "G1.svg").exists()
+
+
+def test_interrupted_rebuild_keeps_previous_svgs(tmp_path):
+    """Nothing the old index.html shows is deleted before the new one exists."""
+    _build_with(_write_svg, _two_game_proof("Old"), tmp_path, tmp_path)
+
+    def _interrupt(label, svg_path):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _build_with(_interrupt, _two_game_proof("New"), tmp_path, tmp_path)
+
+    assert (tmp_path / "games" / "Old.svg").exists()
+    assert (tmp_path / "games" / "Old-prev-removed.svg").exists()
+
+
+def test_compile_timeout_becomes_placeholder(tmp_path):
+    """One game that hangs pdflatex must not abort the whole site."""
+    def _hang_on_g1(label, svg_path):
+        if label == "G1":
+            raise subprocess.TimeoutExpired(["pdflatex"], 120)
+        _write_svg(label, svg_path)
+
+    _build_with(_hang_on_g1, _two_game_proof("G1"), tmp_path, tmp_path)
+
+    assert (tmp_path / "index.html").exists()
+    assert "<svg" in (tmp_path / "games" / "G1.svg").read_text(encoding="utf-8")
+    assert "G0" in (tmp_path / "games" / "G0.svg").read_text(encoding="utf-8")
 
 
 def test_failed_build_keeps_previous_site(tmp_path):

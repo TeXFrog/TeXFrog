@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .model import Figure, Game, Proof
+from .model import Figure, Game, Proof, default_prev_labels
 from .packages import get_profile
 
 
@@ -209,11 +209,20 @@ def _find_all_commands(text: str, cmd_name: str) -> list[int]:
 # a comment or shown verbatim is not a real call. One alternation scanned left
 # to right, so whichever region starts first wins: a \begin{verbatim} inside a
 # comment opens nothing, and a % inside a verbatim body is not a comment. The
-# `\\.` branch consumes escaped characters, so \% starts no comment.
+# `\\.` branch consumes escaped characters, so \% starts no comment, and the
+# \let branch keeps \let\ifdraft\iffalse from opening an \iffalse region.
+#
+# \iffalse ends at the first \else or \fi: conditionals nested inside it are
+# not tracked, which leaves too much visible rather than too little.
 _INACTIVE_RE = re.compile(
-    r"\\begin\{(?P<env>(?:verbatim|lstlisting|Verbatim|minted|alltt)\*?)\}"
+    r"\\begin\{(?P<env>(?:verbatim|lstlisting|Verbatim|minted|alltt"
+    r"|comment|filecontents)\*?)\}"
     r"(?P<body>.*?)\\end\{(?P=env)\}"
-    r"|\\verb\*?(?P<delim>[^\sA-Za-z*])(?P<inline>[^\n]*?)(?P=delim)"
+    r"|\\(?:verb\*?|lstinline(?:\[[^\]\n]*\])?)"
+    r"(?P<delim>[^\sA-Za-z*{\[])(?P<inline>[^\n]*?)(?P=delim)"
+    r"|\\let\s*\\[A-Za-z@]+\s*=?\s*\\iffalse(?![A-Za-z@])"
+    r"|\\iffalse(?![A-Za-z@])(?P<skipped>.*?)\\(?:else|fi)(?![A-Za-z@])"
+    r"|\\end\{document\}(?P<tail>.*)"
     r"|\\."
     r"|(?P<comment>%[^\n]*)",
     re.DOTALL,
@@ -230,10 +239,11 @@ def _blank(text: str) -> str:
 
 
 def _mask_inactive_regions(text: str) -> str:
-    r"""Blank out regions pdflatex ignores: comments and verbatim text.
+    r"""Blank out regions pdflatex ignores: comments, verbatim and dead text.
 
-    Returns a copy of *text* with the contents of ``%`` comments, verbatim
-    environments and ``\verb`` replaced by spaces. Newlines and total length
+    Returns a copy of *text* with the contents of ``%`` comments, verbatim and
+    ``comment`` environments, ``\verb``, ``\iffalse`` and anything after
+    ``\end{document}`` replaced by spaces. Newlines and total length
     are preserved, so positions found in the result still index correctly into
     the original.
 
@@ -244,11 +254,11 @@ def _mask_inactive_regions(text: str) -> str:
     """
     def _blank_region(m: re.Match) -> str:
         whole = m.group(0)
-        for name in ("body", "inline", "comment"):
+        for name in ("body", "inline", "skipped", "tail", "comment"):
             if m.group(name) is not None:
                 start, end = m.start(name) - m.start(), m.end(name) - m.start()
                 return whole[:start] + _blank(m.group(name)) + whole[end:]
-        return whole  # an escaped character
+        return whole  # an escaped character or a \let
 
     return _INACTIVE_RE.sub(_blank_region, text)
 
@@ -498,6 +508,54 @@ def _strip_tffigonly(source_text: str) -> str:
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
+def _choose_diff_target(
+    source_name: str,
+    label: str,
+    targets: list[str],
+    ordered_labels: list[str],
+    default_prev: Optional[str],
+    warnings: list[str],
+) -> Optional[str]:
+    r"""Choose the one ``diff=`` target the HTML viewer uses for a game.
+
+    *targets* holds the target of each ``\tfrendergame`` call for the game, in
+    document order. If they conflict, *default_prev* is preferred: stepping
+    through the viewer should show each hop even if an appendix also has a
+    cumulative view. Otherwise the last call wins.
+
+    An unknown target is dropped rather than fatal: the scan can't recognize
+    every call that LaTeX skips. Targets that exist but that the viewer can't
+    use (such as a later game) are left for ``validate_proof()`` to report.
+    Unknown and conflicting targets are reported in *warnings*.
+    """
+    known: list[str] = []
+    for target in dict.fromkeys(targets):
+        if target in ordered_labels:
+            known.append(target)
+        else:
+            warnings.append(
+                f"{source_name}: \\tfrendergame diff='{target}' on game "
+                f"'{label}' is ignored by the HTML viewer because '{target}' "
+                f"is not in \\tfgames{{{source_name}}}{{...}}. "
+                f"Available labels: {ordered_labels}"
+            )
+    if not known:
+        return None
+    if default_prev in known:
+        chosen = default_prev
+    else:
+        chosen = [t for t in targets if t in known][-1]
+    if len(known) > 1:
+        names = ", ".join(f"'{t}'" for t in known)
+        warnings.append(
+            f"{source_name}: game '{label}' has conflicting \\tfrendergame "
+            f"diff= targets ({names}). The PDF renders each call as written; "
+            f"the HTML viewer has one rendering per game and will use "
+            f"'{chosen}'."
+        )
+    return chosen
+
+
 def parse_tex_proofs(tex_path: Path) -> list[Proof]:
     r"""Parse a ``.tex`` file containing TeXFrog commands into Proof objects.
 
@@ -587,11 +645,9 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
     #
     # A game may legitimately be rendered more than once with different
     # baselines -- e.g. one hop in the body and a cumulative view in an
-    # appendix -- and the PDF shows each correctly. The HTML viewer has one
-    # SVG per game and so can only show one: the last call wins, and the
-    # divergence is reported as a warning rather than failing the build.
-    diff_by_source: dict[str, dict[str, str]] = {}
-    parse_warnings_by_source: dict[str, list[str]] = {}
+    # appendix -- and the PDF shows each correctly. The HTML viewer can only
+    # show one, so collect them all here and choose once the games are known.
+    diff_by_source: dict[str, dict[str, list[str]]] = {}
     for opt, source, label in _extract_opt_two_args(
         _mask_inactive_regions(text), "tfrendergame",
     ):
@@ -600,18 +656,11 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
         diff_label = _parse_key_equals_value(opt).get("diff")
         if not diff_label:
             continue  # texfrog.sty treats an empty diff= as no diff
-        source = source.strip()
-        label = label.strip()
-        diff_label = diff_label.strip()
-        existing = diff_by_source.setdefault(source, {})
-        if label in existing and existing[label] != diff_label:
-            parse_warnings_by_source.setdefault(source, []).append(
-                f"{source}: game '{label}' has conflicting \\tfrendergame "
-                f"diff= targets ('{existing[label]}' and '{diff_label}'). "
-                f"The PDF renders each call as written; the HTML viewer has "
-                f"one rendering per game and will use '{diff_label}'."
-            )
-        existing[label] = diff_label
+        if "#" in diff_label + source + label:
+            continue  # the definition of a wrapper macro, not a call
+        diff_by_source.setdefault(source.strip(), {}).setdefault(
+            label.strip(), [],
+        ).append(diff_label.strip())
 
     # --- macros (global) ---
     macros: list[str] = _extract_one_arg(text, "tfmacrofile")
@@ -694,6 +743,10 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
         reduction_labels = reductions_by_source.get(source_name, set())
         related_map = related_by_source.get(source_name, {})
         diff_map = diff_by_source.get(source_name, {})
+        default_prev = default_prev_labels(
+            [(label, label in reduction_labels) for label in ordered_labels]
+        )
+        parse_warnings: list[str] = []
 
         games: list[Game] = []
         for label in ordered_labels:
@@ -718,28 +771,16 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
                         f"references unknown related game '{ref}'. "
                         f"Available labels: {ordered_labels}"
                     )
-            # A diff target naming a game that doesn't exist is a dangling
-            # reference (the same class of error as an unknown related game),
-            # so it stays fatal. Targets that exist but that the HTML viewer
-            # can't use -- the first game, a forward reference, a
-            # self-reference -- are valid LaTeX and render fine in the PDF, so
-            # they are recorded here and reported by validate_proof().
-            diff_target = diff_map.get(label)
-            if diff_target is not None and diff_target not in ordered_labels:
-                raise ValueError(
-                    f"Game '{label}' in source '{source_name}' has "
-                    f"\\tfrendergame diff='{diff_target}' but "
-                    f"'{diff_target}' is not in "
-                    f"\\tfgames{{{source_name}}}{{...}}. "
-                    f"Available labels: {ordered_labels}"
-                )
             games.append(Game(
                 label=label,
                 latex_name=latex_name,
                 description=description,
                 reduction=is_reduction,
                 related_games=related,
-                diff_target=diff_target,
+                diff_target=_choose_diff_target(
+                    source_name, label, diff_map.get(label, []),
+                    ordered_labels, default_prev[label], parse_warnings,
+                ),
             ))
 
         proofs.append(Proof(
@@ -753,7 +794,7 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
             preamble=preamble_rel,
             crop_default=crop_default,
             commentary_files=commentary_files_by_source.get(source_name, {}),
-            parse_warnings=parse_warnings_by_source.get(source_name, []),
+            parse_warnings=parse_warnings,
         ))
 
     return proofs

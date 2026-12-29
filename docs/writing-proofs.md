@@ -280,11 +280,17 @@ falls back to the preceding game:
 | `diff=` on the first `\tfgames` entry | as written | no diff (nothing precedes it) |
 | `diff=` naming a later game, or the game itself | as written | falls back to the preceding game |
 | empty `diff=` | no diff | compared to the preceding game, as without `diff=` |
-| the same game rendered twice with different `diff=` values | each call as written | uses the last call's target |
-| `diff=` naming a game not in `\tfgames` | — | error: dangling reference |
+| the same game rendered several times with different `diff=` values | each call as written | uses the preceding game if one of the calls names it, otherwise the last call's target |
+| `diff=` naming a game not in `\tfgames` | — | compared to the preceding game |
 
-Only the last row is an error — the rest are valid LaTeX that compiles, so
-`texfrog` builds the site and warns about the divergence rather than refusing.
+None of these stops the build. `texfrog check`, `texfrog html build` and
+`texfrog html serve` warn about every row where the viewer ignores a target or has
+to choose between several.
+
+TeXFrog reads `diff=` from the `\tfrendergame` calls in the main `.tex` file. It
+skips calls that LaTeX does not run (in comments, verbatim text, `\iffalse`, or
+after `\end{document}`), and it does not see calls made through a macro of your
+own, such as `\newcommand{\cmp}[1]{\tfrendergame[diff=#1]{fam}{G2}}`.
 This mirrors how the `crop=` key behaves (see
 [Cropping Long Listings](#cropping-long-listings) below).
 
