@@ -161,6 +161,16 @@
     Falling~back~to~'cryptocode'.
   }
 
+\msg_new:nnnn { texfrog } { nested-segment }
+  {
+    \iow_char:N \\tfsegment~inside~a~brace~group~in~source~'#1';~
+    rendering~game~'#2'~uncropped.
+  }
+  {
+    Cropping~splits~the~source~at~its~\iow_char:N \\tfsegment~markers,~so~
+    they~must~not~be~inside~\iow_char:N \\tfonly{...}~or~any~other~braces.
+  }
+
 \keys_define:nn { texfrog }
   {
     package .choice:,
@@ -1087,12 +1097,11 @@
 % \g__tf_seg_caps_seq (per-segment captions, segment 0 excluded). Safe
 % because \tfsegment{...} always sits at top level in the stored source,
 % never nested inside a \tfonly{...} brace group (design constraint), so a
-% plain regex match against the raw token list cannot mistake anything
-% else for a marker.
-% Caching: the regex split below walks the full stored source token list
-% twice (\regex_split + \regex_extract_all) and its cost dominates a
-% cropped render as the source grows -- yet the input is identical for
-% every render of the same source. Split once per source and reuse the
+% macro delimited by \tfsegment finds every marker. A nested marker is not
+% found here but is counted by the scan: \__tf_render_game_cropped:nnn
+% compares the two counts and reports the mismatch.
+% Caching: the input is identical for every render of the same source, so
+% split once per source and reuse the
 % per-segment sequences; the cache is invalidated when tfsource
 % re-captures the body (see the environment's end code).
 \cs_new_protected:Nn \__tf_split_source_segments:n
@@ -1108,6 +1117,9 @@
       }
       {
         \__tf_split_source_segments_do:n { #1 }
+        % Move the final segment's trailing environment closer into
+        % \g__tf_seg_closer_tl. Done once, before caching: the cached bodies
+        % are the peeled ones, and the closer is cached beside them.
         \__tf_peel_final_closer:
         \tl_gclear_new:c { g__tf_segcache_ #1 _closer_tl }
         \tl_gset_eq:cN { g__tf_segcache_ #1 _closer_tl } \g__tf_seg_closer_tl
@@ -1122,11 +1134,6 @@
           { \bool_new:c { g__tf_segcache_ #1 _valid_bool } }
         \bool_gset_true:c { g__tf_segcache_ #1 _valid_bool }
       }
-    % Peel the final segment's trailing environment closer into
-    % \g__tf_seg_closer_tl (leaving its content in the last body item). Runs on
-    % the freshly-populated working \g__tf_seg_bodies_seq -- whether it came
-    % from the split or from cache -- so the cached (unpeeled) copy is
-    % (Peeling now happens once, before caching.)
   }
 
 % Split the final segment's body into leading content (left in the last item of
@@ -1285,6 +1292,10 @@
           { \exp_args:Nc \renewcommand { algpx@startCodeCommandX } [3] [0] { } }
         \cs_if_exist:cT { algpx@endCodeCommand }
           { \exp_args:Nc \renewcommand { algpx@endCodeCommand } [1] [0] { } }
+        % \BeginBox queues a box for the skipped start hook to open, and
+        % \EndBox closes it: without the hook, neither can run.
+        \cs_if_exist:NT \BeginBox { \renewcommand \BeginBox [1] [] { } }
+        \cs_if_exist:NT \EndBox { \renewcommand \EndBox { } }
       }
   }
 % Scan game #2 of source #1 once per run (mode 6) and keep the result in
@@ -1343,11 +1354,26 @@
 
     \__tf_split_source_segments:n { #1 }
 
-    % Pass C: crop-render (unchanged).
+    % The segment numbers of the scan and the split only agree if each marker
+    % is at the top brace level. Otherwise a changed segment could be labelled
+    % as unchanged, so don't crop.
+    \int_compare:nNnTF
+      { \seq_count:N \g__tf_seg_bodies_seq } = { \g__tf_seg_last_int + 1 }
+      { \__tf_crop_render:n { #2 } }
+      {
+        \msg_error:nnnn { texfrog } { nested-segment } { #1 } { #2 }
+        \bool_gset_false:N \g__tf_crop_active_bool
+        \__tf_render_game_highlighted:nnn { #1 } { #2 } { #3 }
+      }
+  }
+
+% Pass C: crop-render game #1 from the results of the scans and the split.
+\cs_new_protected:Nn \__tf_crop_render:n
+  {
     \bool_gset_true:N \g__tf_crop_active_bool
     \int_gset:Nn \g__tf_pos_int { 0 }
     \int_gset:Nn \g__tf_mode_int { 2 }
-    \tl_gset:Nn \g__tf_current_game_tl { #2 }
+    \tl_gset:Nn \g__tf_current_game_tl { #1 }
     \int_step_inline:nnn { 0 } { \g__tf_seg_last_int }
       { \__tf_seg_render_one:n { ##1 } }
     \bool_gset_false:N \g__tf_crop_active_bool

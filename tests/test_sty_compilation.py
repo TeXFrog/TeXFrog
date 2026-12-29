@@ -1288,3 +1288,117 @@ def test_full_render_of_segmented_source_unchanged(tmp_path):
     assert "unchanged" not in text
     assert "x" in text  # interior "Initiator" content, always rendered
     assert "y" in text  # final "Responder" content, always rendered
+
+
+# ---------------------------------------------------------------------------
+# Discarded passes and per-run memos
+# ---------------------------------------------------------------------------
+
+
+@needs_pdflatex
+@pytest.mark.parametrize("crop", ["off", "on"])
+def test_boxed_code_in_diffed_render(tmp_path, crop):
+    r"""\BeginBox must not break the discarded passes of a diffed render.
+
+    Those passes skip algpseudocodex's per-line setup, which is also what
+    empties the queue \BeginBox fills, so the box commands have to be skipped
+    along with it.
+    """
+    tex = (
+        _ALGPSEUDOCODEX_PREAMBLE
+        + r"""
+\tfgames{s}{G0,G1}
+\begin{tfsource}{s}
+\begin{algorithmic}[1]
+\State a
+\tfsegment{Boxed}
+\BeginBox
+\State \BoxedString{boxed} \tfonly{G1}{added}
+\EndBox
+\BeginBox[draw=red]
+\State styled
+\EndBox
+\end{algorithmic}
+\end{tfsource}
+\begin{document}
+\tfrendergame[diff=G0, crop=%s]{s}{G1}
+\end{document}
+"""
+        % crop
+    )
+    result = _compile_tex(tmp_path, tex)
+    assert result.returncode == 0, result.stdout[-2000:]
+    text = _pdftotext(tmp_path)
+    for word in ("boxed", "added", "styled"):
+        assert word in text
+
+
+@needs_pdflatex
+@pytest.mark.parametrize("nested", [
+    r"\tfonly{G0,G1}{\tfsegment{Mid}}",
+    r"{\tfsegment{Mid}}",
+])
+def test_crop_nested_segment_marker_is_an_error(tmp_path, nested):
+    r"""A \tfsegment inside a brace group can't be split at, so the segment
+    numbers of the scan and the split disagree. Cropping anyway would label
+    changed segments "unchanged": report it, and render the game in full."""
+    tex = (
+        _ALGPSEUDOCODEX_PREAMBLE
+        + r"""
+\tfgames{s}{G0,G1}
+\begin{tfsource}{s}
+\begin{algorithmic}[1]
+\State a
+"""
+        + nested
+        + r"""
+\State middle
+\tfsegment{Final}
+\State z \tfonly{G1}{\State added}
+\end{algorithmic}
+\end{tfsource}
+\begin{document}
+\tfrendergame[diff=G0, crop=on]{s}{G1}
+\end{document}
+"""
+    )
+    result = _compile_tex(tmp_path, tex)
+    assert result.returncode != 0
+    assert "Package texfrog Error" in result.stdout
+    assert "brace group" in result.stdout
+    text = _pdftotext(tmp_path)
+    assert "unchanged" not in text
+    assert "middle" in text
+    assert "added" in text
+
+
+@needs_pdflatex
+def test_crop_after_reregistering_games(tmp_path):
+    r"""Registering a source's games again must not reuse the tag lists and
+    scans remembered for the old order: G1-G2 covers G3 only the second time."""
+    render = r"\par\tfrendergame[diff=G0]{s}{G3}" "\n"
+    tex = (
+        _ALGPSEUDOCODEX_PREAMBLE
+        + r"""\tfcropdefault{on}
+\tfgames{s}{G0,G1,G2,G3}
+\begin{tfsource}{s}
+\begin{algorithmic}[1]
+\State a
+\tfsegment{Ranged}
+\State b \tfonly{G1-G2}{RANGED}
+\tfsegment{Final}
+\State z \tfonly{G3}{LAST}
+\end{algorithmic}
+\end{tfsource}
+\begin{document}
+"""
+        + render + r"\par MIDPOINT\par\tfgames{s}{G0,G1,G3,G2}" + render
+        + r"\end{document}"
+    )
+    result = _compile_tex(tmp_path, tex)
+    assert result.returncode == 0, result.stdout[-2000:]
+    before, after = _pdftotext(tmp_path).split("MIDPOINT")
+    assert "RANGED" not in before
+    assert "unchanged" in before
+    assert "RANGED" in after
+    assert "unchanged" not in after
