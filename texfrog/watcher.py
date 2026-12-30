@@ -17,6 +17,8 @@ from pathlib import Path
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 from watchdog.observers import Observer
 
+from .tex_parser import input_candidates
+
 logger = logging.getLogger(__name__)
 
 
@@ -96,8 +98,11 @@ def _collect_watched_files_tex(tex_path: Path) -> set[Path]:
                 file_path = text[pos + 1 : end - 1].strip()
                 paths.add((base_dir / file_path).resolve())
 
-    for m in re.finditer(r"\\input\{([^}]+)\}", text):
-        paths.add((base_dir / m.group(1).strip()).resolve())
+    for m in re.finditer(r"\\input\s*\{([^}]+)\}", text):
+        candidates = input_candidates(base_dir, m.group(1))
+        existing = [p for p in candidates if p.is_file()]
+        # If there is no such file yet, watch the name LaTeX looks for first.
+        paths.add((existing or candidates)[0].resolve())
 
     return paths
 

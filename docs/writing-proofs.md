@@ -54,6 +54,9 @@ A minimal `.tex` file looks like this:
 > [!NOTE]
 > Multiple independent proofs can be defined in a single document by using different source names. Each proof has its own `\tfgames`, `\tfgamename`, `\tfdescription`, etc., all sharing the same source name, and its own `\begin{tfsource}{name}...\end{tfsource}` block.
 
+> [!NOTE]
+> A `tfsource` block may live in a file of its own, loaded with `\input{file}` (the `.tex` extension is optional). The block must begin and end in that file. TeXFrog uses an `\input` file only if it contains a `tfsource` block, in which case the file must be UTF-8. The `\input` must be in the main `.tex` file: TeXFrog does not follow an `\input` inside another `\input` file.
+
 ### Package Selection
 
 Select the pseudocode LaTeX package with the `package` option on `\usepackage`:
