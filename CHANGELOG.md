@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Performance
+
+- **Faster diffed renders in the PDF.** A diffed, cropped `\tfrendergame`
+  typesets the game source in two passes whose output is discarded (recording
+  the diff target and scanning the current game) before the visible render.
+  Those passes now skip the `algpseudocodex` indent guides and per-line
+  `varwidth` boxes, each game is scanned once per LaTeX run and reused, the
+  environment closer is peeled once per source, tag lists are memoized, and the
+  segment split uses a delimited macro instead of `l3regex`. The output is
+  unchanged (byte-identical PDF apart from dates and IDs); on an 83-page proof
+  with 78 diffed renders one `pdflatex` pass drops from 79 s to 16.5 s.
+  One exception: a global counter of your own that is stepped inside a `tfsource`
+  now advances fewer times per render, so its printed values change.
+- **Clear error for a nested `\tfsegment`.** A cropped render whose source has a
+  marker inside `\tfonly{...}` or other braces now reports a texfrog error and shows
+  the game uncropped, instead of failing with "Missing brace inserted".
+
 ### New features
 
 - **Segment cropping of diffed renders.** `\tfsegment{Caption}` markers split a
