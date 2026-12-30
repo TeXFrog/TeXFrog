@@ -14,6 +14,7 @@ class Game:
     description: str  # One-sentence LaTeX description
     reduction: bool = False  # True for reductions (shown alone, not side-by-side)
     related_games: list[str] = field(default_factory=list)  # 0–2 game labels shown alongside this reduction
+    diff_target: Optional[str] = None  # \tfrendergame[diff=X] override; None = default linear-order predecessor
 
 
 @dataclass
@@ -37,3 +38,27 @@ class Proof:
     preamble: Optional[str] = None  # Path to extra preamble .tex file (relative to input dir)
     crop_default: bool = False      # True when \tfcropdefault{on} is present
     commentary_files: dict[str, str] = field(default_factory=dict)  # game_label -> relative file path
+    parse_warnings: list[str] = field(default_factory=list)  # non-fatal issues found while parsing; surfaced by validate_proof()
+
+
+def default_prev_labels(games: list[tuple[str, bool]]) -> dict[str, Optional[str]]:
+    """Map each game to the one it is compared with when no ``diff=`` applies.
+
+    Reductions compare with the immediately preceding entry, other games with
+    the previous non-reduction game (skipping intervening reductions).
+
+    Args:
+        games: ``(label, is_reduction)`` pairs in list order.
+
+    Returns:
+        ``{label: previous_label_or_None}``, one entry per game.
+    """
+    result: dict[str, Optional[str]] = {}
+    prev: Optional[str] = None
+    prev_non_reduction: Optional[str] = None
+    for label, is_reduction in games:
+        result[label] = prev if is_reduction else prev_non_reduction
+        prev = label
+        if not is_reduction:
+            prev_non_reduction = label
+    return result

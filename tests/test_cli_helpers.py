@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import click
 import pytest
@@ -145,3 +146,29 @@ class TestCliEdgeCases:
         result = runner.invoke(main, ["check", str(tmp_path)])
         assert result.exit_code != 0
         assert "proof.tex" in result.output.lower() or "proof.tex" in (result.output + str(result.exception)).lower()
+
+
+class TestHtmlWarnings:
+    """html build/serve report PDF/HTML divergences, as check does."""
+
+    _DOC = (
+        "\\tfgames{s}{G0, G1, G2}\n"
+        "\\begin{tfsource}{s}\nbody\n\\end{tfsource}\n"
+        "\\tfrendergame[diff=G2]{s}{G1}\n"
+    )
+
+    @pytest.mark.parametrize("args", [
+        ["html", "build"],
+        ["html", "serve", "--no-live-reload", "--no-browser"],
+    ])
+    def test_unusable_diff_target_reported(self, tmp_path, args):
+        tex = tmp_path / "proof.tex"
+        tex.write_text(self._DOC, encoding="utf-8")
+        with patch("texfrog.deps.check_html_deps", return_value="pdftocairo"), \
+                patch("texfrog.output.html.build_all_proofs") as build, \
+                patch("texfrog.output.html.serve_html"):
+            result = CliRunner().invoke(main, [*args, str(tex)])
+        assert result.exit_code == 0
+        build.assert_called_once()
+        assert "Warning: " in result.output
+        assert "ignored by the HTML viewer" in result.output

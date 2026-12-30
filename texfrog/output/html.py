@@ -41,7 +41,7 @@ from ..filter import (
     crop_to_active_segments,
     wrap_changed_line,
 )
-from ..model import Proof
+from ..model import Game, Proof, default_prev_labels
 from ..packages import get_profile
 from ..tex_parser import filter_for_game_from_text
 
@@ -169,11 +169,11 @@ def _write_game_file(
         if not line.strip():
             continue
         # Skip \tfsegment{...} marker lines. These are only meaningful to
-        # crop_to_active_segments(); when cropping is off (or for the -clean/
-        # -removed variants, which never crop), the marker would otherwise
-        # reach the per-game .tex file verbatim. The HTML wrapper doesn't
-        # define \tfsegment, so pdflatex would hit "Undefined control
-        # sequence" and the caption would render as a stray line in the SVG.
+        # crop_to_active_segments(); when the caller doesn't crop, the marker
+        # would otherwise reach the per-game .tex file verbatim. The HTML
+        # wrapper doesn't define \tfsegment, so pdflatex would hit "Undefined
+        # control sequence" and the caption would render as a stray line in
+        # the SVG.
         # Skipping via `continue` (without renumbering `i`) preserves the
         # `changed_indices` alignment exactly like the blank-line skip above:
         # `i` still walks the original 0-based index space of `current_lines`,
@@ -613,6 +613,66 @@ def _expand_tfgamename(text: str, game_names: dict[str, str]) -> str:
     return "".join(parts)
 
 
+def resolve_prev_labels(games: list[Game]) -> dict[str, Optional[str]]:
+    r"""Map each game label to the label it is displayed against.
+
+    An explicit ``\tfrendergame[diff=X]`` override wins, so that branching
+    game families (case splits) don't show spurious rollback diffs against a
+    list-order neighbour on a different branch -- see issue #17. Otherwise the
+    default applies (see :func:`~texfrog.model.default_prev_labels`). This
+    mirrors the PDF renderer.
+
+    An override is honored only when its target appears *earlier* in the list.
+    The viewer walks the games forwards and shows the baseline as the
+    left-hand panel, so a target that is the game itself, a later game, or
+    anything at all for the first game cannot be displayed that way; those
+    fall back to the default. ``validate_proof()`` warns when this happens, so
+    the divergence from the PDF is reported rather than silent. A target not
+    in the list at all is dropped by the parser, but is tolerated here since
+    a ``Proof`` can also be built directly through the API.
+
+    Returns:
+        ``{label: baseline_label_or_None}``, one entry per game.
+    """
+    position = {game.label: i for i, game in enumerate(games)}
+    resolved = default_prev_labels([(g.label, g.reduction) for g in games])
+    for i, game in enumerate(games):
+        target = game.diff_target
+        if target is not None and position.get(target, i) < i:
+            resolved[game.label] = target
+    return resolved
+
+
+# Written to games/ by each build: the SVG names it generated.
+_SVG_RECORD = ".texfrog-svgs.json"
+
+
+def _update_generated_svgs(games_dir: Path, current: set[str]) -> None:
+    """Delete SVGs that only an earlier build generated, and record *current*.
+
+    Renaming or removing a game leaves SVGs that nothing references but that
+    still ship with a copied or published site. The output directory is
+    user-chosen, so games/ may also hold the user's own SVGs: only files that
+    an earlier build recorded as its own are deleted.
+    """
+    record = games_dir / _SVG_RECORD
+    try:
+        previous = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = []  # no earlier build, or a damaged record
+    if not isinstance(previous, list):
+        previous = []
+    for name in previous:
+        if (
+            isinstance(name, str)
+            and name.endswith(".svg")
+            and Path(name).name == name
+            and name not in current
+        ):
+            (games_dir / name).unlink(missing_ok=True)
+    record.write_text(json.dumps(sorted(current), indent=2), encoding="utf-8")
+
+
 def generate_html(
     proof: Proof,
     proof_dir: Path,
@@ -670,17 +730,32 @@ def generate_html(
 
         ordered_labels = [g.label for g in proof.games]
 
+        # Both filters are pure functions of (label, proof.source_text,
+        # ordered_labels), and each game's lines are needed several times over
+        # -- once for its own panel, again for the removed-highlight panel of
+        # every game that diffs against it. A branch point shared by n
+        # successors would otherwise be re-filtered n times.
+        #
+        # Callers get the cached list itself, so they must treat it as
+        # read-only: the croppers and diff helpers all build new lists rather
+        # than mutating their arguments, and this cache relies on that.
+        _filter_cache: dict[tuple[str, bool], list[str]] = {}
+
+        def _filter(label: str, strip_star: bool) -> list[str]:
+            key = (label, strip_star)
+            if key not in _filter_cache:
+                _filter_cache[key] = filter_for_game_from_text(
+                    proof.source_text, label, ordered_labels,
+                    strip_star=strip_star,
+                )
+            return _filter_cache[key]
+
         def _filter_game(label: str) -> list[str]:
-            return filter_for_game_from_text(
-                proof.source_text, label, ordered_labels,
-            )
+            return _filter(label, False)
 
         def _filter_game_for_diff(label: str) -> list[str]:
             """Like _filter_game but strips \\tfonly* content for diff."""
-            return filter_for_game_from_text(
-                proof.source_text, label, ordered_labels,
-                strip_star=True,
-            )
+            return _filter(label, True)
 
         # For each reduction shown with related games, remember the segment
         # set all of its panels (related games + the reduction) are cropped
@@ -688,38 +763,29 @@ def generate_html(
         # (and are not left as full, uncropped listings).
         reduction_active: dict[str, set[int]] = {}
 
+        # Baseline actually used per game (after resolving \tfrendergame
+        # diff= overrides), so the removed-panel step below can reuse it
+        # instead of re-deriving list-order predecessors.
+        prev_label_by_game = resolve_prev_labels(proof.games)
+
         # Build filtered lines per game, compute diffs, and write .tex files.
         for i, game in enumerate(proof.games):
             label = game.label
             game_lines = _filter_game(label)
 
-            # Compute changed lines relative to previous game.
+            # Compute changed lines relative to the baseline.
             # Use diff lines (with \tfonly* stripped) so that per-game headers
             # (which change between every game) are not highlighted.
-            # Non-reduction games diff against the previous non-reduction game
-            # (skipping intervening reductions); reductions diff against the
-            # immediately preceding entry.
-            prev_label = None
-            if i == 0:
+            prev_label = prev_label_by_game[label]
+            if prev_label is None:
                 changed: set[int] = set()
             else:
-                if game.reduction:
-                    prev_label = ordered_labels[i - 1]
-                else:
-                    prev_label = None
-                    for j in range(i - 1, -1, -1):
-                        if not proof.games[j].reduction:
-                            prev_label = ordered_labels[j]
-                            break
-                if prev_label is None:
-                    changed = set()
-                else:
-                    changed = compute_changed_lines(
-                        _filter_game_for_diff(prev_label),
-                        _filter_game_for_diff(label),
-                    )
+                changed = compute_changed_lines(
+                    _filter_game_for_diff(prev_label),
+                    _filter_game_for_diff(label),
+                )
 
-            if proof.crop_default and i > 0 and prev_label is not None:
+            if proof.crop_default and prev_label is not None:
                 if game.reduction and game.related_games:
                     # Crop the reduction to the union set shared by all its
                     # panels, so the middle (reduction) panel shows the same
@@ -750,18 +816,26 @@ def generate_html(
                 )
 
         # Generate removed-highlight .tex files for the side-by-side view.
-        # Each non-reduction game (except the last one) may appear as the
-        # "previous" panel, with red strikethrough on lines removed/changed
-        # in the next non-reduction game.  Reductions are skipped since they
-        # use the related_games display instead.
+        # Each non-reduction game with a diff target (its \tfrendergame
+        # diff= override, or by default the previous non-reduction game) gets
+        # a "prev" panel showing that target's code with red strikethrough on
+        # lines removed/changed in this game. Reductions are skipped since
+        # they use the related_games display instead.
+        #
+        # Keyed by the *following* game (the one being displayed), not the
+        # target: a branch point can be the diff target of several
+        # successors, each needing its own removed-set/crop, so a single
+        # {target}-removed file would collide (issue #17).
         non_red_games = [g for g in proof.games if not g.reduction]
-        for i, game in enumerate(non_red_games[:-1]):
-            prev_lines = _filter_game(game.label)
-            next_game = non_red_games[i + 1]
-            next_lines = _filter_game(next_game.label)
+        for game in non_red_games:
+            prev_label = prev_label_by_game.get(game.label)
+            if prev_label is None:
+                continue
+            prev_lines = _filter_game(prev_label)
+            next_lines = _filter_game(game.label)
             # Use diff lines (with \tfonly* stripped) for change detection
-            prev_diff = _filter_game_for_diff(game.label)
-            next_diff = _filter_game_for_diff(next_game.label)
+            prev_diff = _filter_game_for_diff(prev_label)
+            next_diff = _filter_game_for_diff(game.label)
             removed_indices = compute_removed_lines(prev_diff, next_diff)
             out_prev_lines = prev_lines
             if proof.crop_default:
@@ -773,8 +847,8 @@ def generate_html(
                     k for k, orig in enumerate(idx_map) if orig in removed_indices
                 }
             _write_game_file(
-                game.label, out_prev_lines, removed_indices,
-                latex_dir / f"{game.label}-removed.tex",
+                prev_label, out_prev_lines, removed_indices,
+                latex_dir / f"{game.label}-prev-removed.tex",
                 macro=r"\tfremoved",
                 procedure_header_cmd=proc_hdr_cmd,
             )
@@ -825,12 +899,12 @@ def generate_html(
                 wrapper_template,
             ))
             # Removed (red strikethrough) version — needed for non-reduction
-            # games that have a successor non-reduction game.
-            if not game.reduction and game in non_red_games[:-1]:
+            # games that have a diff target (see prev_label_by_game above).
+            if not game.reduction and prev_label_by_game.get(label) is not None:
                 tasks.append((
-                    f"{label}-removed",
-                    (latex_dir / f"{label}-removed.tex").resolve(),
-                    games_dir / f"{label}-removed.svg",
+                    f"{label}-prev-removed",
+                    (latex_dir / f"{label}-prev-removed.tex").resolve(),
+                    games_dir / f"{label}-prev-removed.svg",
                     game_names,
                     wrapper_template,
                 ))
@@ -867,7 +941,9 @@ def generate_html(
                     converter=converter,
                     tmp_parent=latex_dir if keep_tmp else None,
                 )
-            except (RuntimeError, EnvironmentError) as exc:
+            except (
+                RuntimeError, EnvironmentError, subprocess.TimeoutExpired,
+            ) as exc:
                 print(
                     f"    Warning: could not render {task_label}: {exc}",
                     file=sys.stderr,
@@ -890,6 +966,9 @@ def generate_html(
             "description": _expand_tfgamename(game.description, game_names),
             "has_commentary": bool(proof.commentary.get(game.label, "").strip()),
             "reduction": game.reduction,
+            # The resolved baseline, not Game.diff_target: most games have one
+            # without carrying an explicit \tfrendergame diff= override.
+            "prev_label": prev_label_by_game.get(game.label),
             "related_games": game.related_games,
         })
 
@@ -906,6 +985,9 @@ def generate_html(
     (output_dir / "app.js").write_text(
         _load_template_resource("app.js"), encoding="utf-8"
     )
+
+    # Last, so that an interrupted build deletes nothing the old page shows.
+    _update_generated_svgs(games_dir, {svg.name for _, _, svg, _, _ in tasks})
 
 
 def generate_index_page(proofs: list[Proof], output_dir: Path) -> None:

@@ -252,6 +252,48 @@ Use these commands in the document body to render games and figures.
 \tfrenderfigure{indcpa}{G0,G1,G2,G3}          % consolidated figure
 ```
 
+#### Choosing a diff target
+
+`diff=` matters most for **branching game families**. When a proof splits into
+cases, the game that a hop should be compared against is often not the one
+before it in `\tfgames`:
+
+```latex
+\tfgames{fam}{G0, G1, G2, A1, A2, B1, B2}
+...
+\tfrendergame[diff=G2]{fam}{A1}   % case A branches off G2
+\tfrendergame[diff=G2]{fam}{B1}   % case B branches off G2 as well
+```
+
+Without `diff=G2` on `B1`, it would be compared against `A2` — the tail of the
+*other* branch — and every change made along case A would show up as a deletion.
+A branch point can be the diff target of any number of successors.
+
+The HTML viewer honors `diff=` too, but it shows one rendering per game and
+walks the games forwards, so the target must be a game that appears **earlier**
+in `\tfgames`. `texfrog check` warns when that isn't the case, and the viewer
+falls back to the preceding game:
+
+| Situation | PDF | HTML viewer |
+|---|---|---|
+| `diff=` naming an earlier game | as written | as written |
+| `diff=` on the first `\tfgames` entry | as written | no diff (nothing precedes it) |
+| `diff=` naming a later game, or the game itself | as written | falls back to the preceding game |
+| empty `diff=` | no diff | compared to the preceding game, as without `diff=` |
+| the same game rendered several times with different `diff=` values | each call as written | uses the preceding game if one of the calls names it, otherwise the last call's target |
+| `diff=` naming a game not in `\tfgames` | — | compared to the preceding game |
+
+None of these stops the build. `texfrog check`, `texfrog html build` and
+`texfrog html serve` warn about every row where the viewer ignores a target or has
+to choose between several.
+
+TeXFrog reads `diff=` from the `\tfrendergame` calls in the main `.tex` file. It
+skips calls that LaTeX does not run (in comments, verbatim text, `\iffalse`, or
+after `\end{document}`), and it does not see calls made through a macro of your
+own, such as `\newcommand{\cmp}[1]{\tfrendergame[diff=#1]{fam}{G2}}`.
+This mirrors how the `crop=` key behaves (see
+[Cropping Long Listings](#cropping-long-listings) below).
+
 ### Lines That Are Not Wrapped in `\tfchanged`
 
 When generating the LaTeX output, TeXFrog wraps changed lines in `\tfchanged{}` to highlight them. Two kinds of lines are never wrapped, even if they changed:

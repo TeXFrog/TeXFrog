@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .model import Figure, Game, Proof
+from .model import Figure, Game, Proof, default_prev_labels
 from .packages import get_profile
 
 
@@ -146,6 +146,51 @@ def _skip_whitespace(text: str, pos: int) -> int:
     return pos
 
 
+def _split_top_level_commas(opt: str) -> list[str]:
+    """Split on commas that sit outside any brace group.
+
+    ``a=1,b={x,y}`` -> ``["a=1", "b={x,y}"]``. A naive ``str.split(",")``
+    would tear the braced value in half.
+    """
+    tokens: list[str] = []
+    depth = 0
+    start = 0
+    for i, ch in enumerate(opt):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            tokens.append(opt[start:i])
+            start = i + 1
+    tokens.append(opt[start:])
+    return tokens
+
+
+def _parse_key_equals_value(opt: str) -> dict[str, str]:
+    r"""Parse a comma-separated ``key=value`` option string.
+
+    Used for the ``[...]`` argument of commands like ``\tfrendergame``,
+    e.g. ``"diff=G0"`` -> ``{"diff": "G0"}``. Tokens without ``=`` are
+    ignored (e.g. bare flags this parser doesn't need).
+
+    One layer of braces is stripped from the value, matching how l3keys and
+    keyval treat ``diff={G0}``: braces group the value (so it may contain
+    commas or ``=``) and are not part of it.
+    """
+    result: dict[str, str] = {}
+    for token in _split_top_level_commas(opt):
+        token = token.strip()
+        if not token or "=" not in token:
+            continue
+        key, _, value = token.partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value.startswith("{") and value.endswith("}"):
+            value = value[1:-1].strip()
+        result[key.strip()] = value
+    return result
+
+
 # -----------------------------------------------------------------------
 # Command extraction helpers
 # -----------------------------------------------------------------------
@@ -158,6 +203,64 @@ def _find_all_commands(text: str, cmd_name: str) -> list[int]:
     """Return starting positions of all occurrences of ``\\cmd_name``."""
     pattern = re.compile(r"\\" + re.escape(cmd_name) + r"(?![a-zA-Z])")
     return [m.start() for m in pattern.finditer(text)]
+
+
+# Regions pdflatex does not interpret, so neither should we: a \tfrendergame in
+# a comment or shown verbatim is not a real call. One alternation scanned left
+# to right, so whichever region starts first wins: a \begin{verbatim} inside a
+# comment opens nothing, and a % inside a verbatim body is not a comment. The
+# `\\.` branch consumes escaped characters, so \% starts no comment, and the
+# \let branch keeps \let\ifdraft\iffalse from opening an \iffalse region.
+#
+# \iffalse ends at the first \else or \fi: conditionals nested inside it are
+# not tracked, which leaves too much visible rather than too little.
+_INACTIVE_RE = re.compile(
+    r"\\begin\{(?P<env>(?:verbatim|lstlisting|Verbatim|minted|alltt"
+    r"|comment|filecontents)\*?)\}"
+    r"(?P<body>.*?)\\end\{(?P=env)\}"
+    r"|\\(?:verb\*?|lstinline(?:\[[^\]\n]*\])?)"
+    r"(?P<delim>[^\sA-Za-z*{\[])(?P<inline>[^\n]*?)(?P=delim)"
+    r"|\\let\s*\\[A-Za-z@]+\s*=?\s*\\iffalse(?![A-Za-z@])"
+    r"|\\iffalse(?![A-Za-z@])(?P<skipped>.*?)\\(?:else|fi)(?![A-Za-z@])"
+    r"|\\end\{document\}(?P<tail>.*)"
+    r"|\\."
+    r"|(?P<comment>%[^\n]*)",
+    re.DOTALL,
+)
+
+
+def _blank(text: str) -> str:
+    """Replace every character except newlines with a space.
+
+    Length- and line-preserving, so byte offsets into the masked text stay
+    valid for the original.
+    """
+    return "".join(" " if ch != "\n" else ch for ch in text)
+
+
+def _mask_inactive_regions(text: str) -> str:
+    r"""Blank out regions pdflatex ignores: comments, verbatim and dead text.
+
+    Returns a copy of *text* with the contents of ``%`` comments, verbatim and
+    ``comment`` environments, ``\verb``, ``\iffalse`` and anything after
+    ``\end{document}`` replaced by spaces. Newlines and total length
+    are preserved, so positions found in the result still index correctly into
+    the original.
+
+    Command scans run over a raw regex with no notion of TeX syntax, so
+    without this a commented-out or merely-quoted command would be read as a
+    live one -- e.g. commenting out a ``\tfrendergame`` line would still
+    contribute its ``diff=`` target.
+    """
+    def _blank_region(m: re.Match) -> str:
+        whole = m.group(0)
+        for name in ("body", "inline", "skipped", "tail", "comment"):
+            if m.group(name) is not None:
+                start, end = m.start(name) - m.start(), m.end(name) - m.start()
+                return whole[:start] + _blank(m.group(name)) + whole[end:]
+        return whole  # an escaped character or a \let
+
+    return _INACTIVE_RE.sub(_blank_region, text)
 
 
 def _extract_one_arg(text: str, cmd_name: str) -> list[str]:
@@ -405,6 +508,54 @@ def _strip_tffigonly(source_text: str) -> str:
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
+def _choose_diff_target(
+    source_name: str,
+    label: str,
+    targets: list[str],
+    ordered_labels: list[str],
+    default_prev: Optional[str],
+    warnings: list[str],
+) -> Optional[str]:
+    r"""Choose the one ``diff=`` target the HTML viewer uses for a game.
+
+    *targets* holds the target of each ``\tfrendergame`` call for the game, in
+    document order. If they conflict, *default_prev* is preferred: stepping
+    through the viewer should show each hop even if an appendix also has a
+    cumulative view. Otherwise the last call wins.
+
+    An unknown target is dropped rather than fatal: the scan can't recognize
+    every call that LaTeX skips. Targets that exist but that the viewer can't
+    use (such as a later game) are left for ``validate_proof()`` to report.
+    Unknown and conflicting targets are reported in *warnings*.
+    """
+    known: list[str] = []
+    for target in dict.fromkeys(targets):
+        if target in ordered_labels:
+            known.append(target)
+        else:
+            warnings.append(
+                f"{source_name}: \\tfrendergame diff='{target}' on game "
+                f"'{label}' is ignored by the HTML viewer because '{target}' "
+                f"is not in \\tfgames{{{source_name}}}{{...}}. "
+                f"Available labels: {ordered_labels}"
+            )
+    if not known:
+        return None
+    if default_prev in known:
+        chosen = default_prev
+    else:
+        chosen = [t for t in targets if t in known][-1]
+    if len(known) > 1:
+        names = ", ".join(f"'{t}'" for t in known)
+        warnings.append(
+            f"{source_name}: game '{label}' has conflicting \\tfrendergame "
+            f"diff= targets ({names}). The PDF renders each call as written; "
+            f"the HTML viewer has one rendering per game and will use "
+            f"'{chosen}'."
+        )
+    return chosen
+
+
 def parse_tex_proofs(tex_path: Path) -> list[Proof]:
     r"""Parse a ``.tex`` file containing TeXFrog commands into Proof objects.
 
@@ -488,6 +639,29 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
             g.strip() for g in games_str.split(",") if g.strip()
         ]
 
+    # --- diff targets (per-source): \tfrendergame[diff=X]{source}{game} ---
+    # Scanned over a comment/verbatim-masked copy so a commented-out or
+    # quoted \tfrendergame doesn't contribute a target (pdflatex ignores it).
+    #
+    # A game may legitimately be rendered more than once with different
+    # baselines -- e.g. one hop in the body and a cumulative view in an
+    # appendix -- and the PDF shows each correctly. The HTML viewer can only
+    # show one, so collect them all here and choose once the games are known.
+    diff_by_source: dict[str, dict[str, list[str]]] = {}
+    for opt, source, label in _extract_opt_two_args(
+        _mask_inactive_regions(text), "tfrendergame",
+    ):
+        if not opt:
+            continue
+        diff_label = _parse_key_equals_value(opt).get("diff")
+        if not diff_label:
+            continue  # texfrog.sty treats an empty diff= as no diff
+        if "#" in diff_label + source + label:
+            continue  # the definition of a wrapper macro, not a call
+        diff_by_source.setdefault(source.strip(), {}).setdefault(
+            label.strip(), [],
+        ).append(diff_label.strip())
+
     # --- macros (global) ---
     macros: list[str] = _extract_one_arg(text, "tfmacrofile")
     for macro_rel in macros:
@@ -568,6 +742,11 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
         desc_map = descs_by_source.get(source_name, {})
         reduction_labels = reductions_by_source.get(source_name, set())
         related_map = related_by_source.get(source_name, {})
+        diff_map = diff_by_source.get(source_name, {})
+        default_prev = default_prev_labels(
+            [(label, label in reduction_labels) for label in ordered_labels]
+        )
+        parse_warnings: list[str] = []
 
         games: list[Game] = []
         for label in ordered_labels:
@@ -598,6 +777,10 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
                 description=description,
                 reduction=is_reduction,
                 related_games=related,
+                diff_target=_choose_diff_target(
+                    source_name, label, diff_map.get(label, []),
+                    ordered_labels, default_prev[label], parse_warnings,
+                ),
             ))
 
         proofs.append(Proof(
@@ -611,6 +794,7 @@ def parse_tex_proofs(tex_path: Path) -> list[Proof]:
             preamble=preamble_rel,
             crop_default=crop_default,
             commentary_files=commentary_files_by_source.get(source_name, {}),
+            parse_warnings=parse_warnings,
         ))
 
     return proofs

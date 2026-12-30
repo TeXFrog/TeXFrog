@@ -202,6 +202,9 @@ def html_build_cmd(input_file: str, output_dir: str | None, keep_tmp: bool) -> N
         click.echo(f"Unexpected error parsing input: {type(exc).__name__}: {exc}", err=True)
         sys.exit(1)
 
+    for proof in proofs:
+        _show_warnings(proof, file_path.parent)
+
     click.echo(f"Building HTML site in {out} …")
     try:
         build_all_proofs(
@@ -274,6 +277,9 @@ def html_serve_cmd(
     except Exception as exc:
         click.echo(f"Unexpected error parsing input: {type(exc).__name__}: {exc}", err=True)
         sys.exit(1)
+
+    for proof in proofs:
+        _show_warnings(proof, file_path.parent)
 
     click.echo(f"Building HTML site in {out} …")
     try:
